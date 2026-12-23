@@ -8,6 +8,7 @@
     LOGICAL_WIDTH: 800,
     LOGICAL_HEIGHT: 600,
     MAX_DT: 0.05,
+    PROGRESS_STORAGE_KEY: "azimuth_inclinometer_progress_v1",
     COLORS: {
       bgTop: "#040d1b",
       bgMid: "#07162c",
@@ -862,6 +863,7 @@
       ]);
 
       window.addEventListener("keydown", (e) => {
+        if (window.nauticalAudio) window.nauticalAudio.unlock();
         if (preventScrollCodes.has(e.code)) {
           e.preventDefault();
         }
@@ -916,6 +918,7 @@
       };
 
       this.canvas.addEventListener("pointerdown", (e) => {
+        if (window.nauticalAudio) window.nauticalAudio.unlock();
         e.preventDefault();
         updatePointerPos(e.clientX, e.clientY);
         this.pointer.active = true;
@@ -971,11 +974,68 @@
       this._spaceWasDown = false;
       this.screen = "SAILING"; // SAILING | MAP
       this.currentLevelIndex = 0;
-      this.levelRecords = CONFIG.LEVELS.map(() => ({
+      this.levelRecords = this._loadProgress();
+      this.reset();
+    }
+
+    _defaultRecords() {
+      return CONFIG.LEVELS.map((_, idx) => ({
+        unlocked: idx === 0,
+        completed: false,
         bestScore: 0,
         bestStars: 0,
       }));
-      this.reset();
+    }
+
+    _loadProgress() {
+      const defaults = this._defaultRecords();
+      try {
+        const raw = window.localStorage.getItem(CONFIG.PROGRESS_STORAGE_KEY);
+        if (!raw) return defaults;
+        const parsed = JSON.parse(raw);
+        if (!parsed || !Array.isArray(parsed.records)) return defaults;
+
+        return defaults.map((def, idx) => {
+          const saved = parsed.records[idx];
+          if (!saved) return def;
+          const prevCompleted = idx === 0 ? true : Boolean(parsed.records[idx - 1]?.completed);
+          return {
+            unlocked: idx === 0 || Boolean(saved.unlocked) || prevCompleted,
+            completed: Boolean(saved.completed),
+            bestScore: Number.isFinite(saved.bestScore) ? saved.bestScore : 0,
+            bestStars: Number.isFinite(saved.bestStars) ? saved.bestStars : 0,
+          };
+        });
+      } catch (_) {
+        return defaults;
+      }
+    }
+
+    _saveProgress() {
+      try {
+        const payload = {
+          version: 1,
+          records: this.levelRecords.map((r, idx) => ({
+            id: CONFIG.LEVELS[idx]?.id || `level-${idx + 1}`,
+            unlocked: Boolean(r.unlocked),
+            completed: Boolean(r.completed),
+            bestScore: r.bestScore || 0,
+            bestStars: r.bestStars || 0,
+          })),
+        };
+        window.localStorage.setItem(
+          CONFIG.PROGRESS_STORAGE_KEY,
+          JSON.stringify(payload)
+        );
+      } catch (_) {
+        // Ignore storage quota or private-mode errors
+      }
+    }
+
+    isLevelUnlocked(index) {
+      if (index === 0) return true;
+      const rec = this.levelRecords[index];
+      return Boolean(rec && rec.unlocked);
     }
 
     getCurrentLevel() {
@@ -983,9 +1043,12 @@
     }
 
     selectLevel(index) {
-      this.currentLevelIndex = MathUtils.clamp(index, 0, CONFIG.LEVELS.length - 1);
+      const clamped = MathUtils.clamp(index, 0, CONFIG.LEVELS.length - 1);
+      if (!this.isLevelUnlocked(clamped)) return false;
+      this.currentLevelIndex = clamped;
       this.screen = "SAILING";
       this.reset();
+      return true;
     }
 
     openMap() {
@@ -1055,6 +1118,7 @@
       this.mistakes = 0;
       this.collisions = 0;
       this.capsizes = 0;
+      this._hadTipping = false;
       this._wasCritical = false;
       this.stabilitySum = 0;
       this.stabilitySamples = 0;
@@ -1073,6 +1137,10 @@
       this.inclineStatus = this.computeInclineStatus(0);
       this.seaState = level.difficulty.seaState;
       this.speedMult = level.difficulty.speedMult;
+      if (window.nauticalAudio) {
+        window.nauticalAudio.setLevel(this.currentLevelIndex);
+        window.nauticalAudio.setTempestEyeDucking(false);
+      }
       this.weatherState = {
         activeZoneName: null,
         windDeg: (level.weather && level.weather.baseWindDeg) || 260,
@@ -1399,6 +1467,40 @@
 
       const click = input.consumeClick();
 
+      // Global UI overlay toggles: [M] Map, [H] Guide, [Escape] Return to Sailing
+      if (input.consumePress("KeyM")) {
+        this.screen = this.screen === "MAP" ? "SAILING" : "MAP";
+        return;
+      }
+      if (input.consumePress("KeyH")) {
+        this.screen = this.screen === "GUIDE" ? "SAILING" : "GUIDE";
+        return;
+      }
+      if (input.consumePress("Escape") && this.screen !== "SAILING") {
+        this.screen = "SAILING";
+        return;
+      }
+
+      // Top-right HUD pill buttons: MAP [M] and GUIDE [H]
+      if (click) {
+        if (click.x >= 722 && click.x <= 776 && click.y >= 106 && click.y <= 124) {
+          this.screen = this.screen === "MAP" ? "SAILING" : "MAP";
+          return;
+        }
+        if (click.x >= 660 && click.x <= 716 && click.y >= 106 && click.y <= 124) {
+          this.screen = this.screen === "GUIDE" ? "SAILING" : "GUIDE";
+          return;
+        }
+      }
+
+      // Instructions & Control Guide screen
+      if (this.screen === "GUIDE") {
+        if (input.consumePress("Enter") || input.consumePress("Space") || click) {
+          this.screen = "SAILING";
+        }
+        return;
+      }
+
       // Level Selection (MAP) screen interaction (5 configurable charts)
       if (this.screen === "MAP") {
         if (input.consumePress("Digit1")) this.selectLevel(0);
@@ -1471,16 +1573,24 @@
       }
       if (input.consumePress("KeyQ")) {
         if (this.fork && this.fork.branches.Q) {
-          if (!this.branchLocked) this.selectedBranch = "Q";
+          if (!this.branchLocked) {
+            this.selectedBranch = "Q";
+            if (window.nauticalAudio) window.nauticalAudio.playBranchSelect();
+          }
         } else {
           this.vessel.selectLane(-1);
+          if (window.nauticalAudio) window.nauticalAudio.playBranchSelect();
         }
       }
       if (input.consumePress("KeyE")) {
         if (this.fork && this.fork.branches.E) {
-          if (!this.branchLocked) this.selectedBranch = "E";
+          if (!this.branchLocked) {
+            this.selectedBranch = "E";
+            if (window.nauticalAudio) window.nauticalAudio.playBranchSelect();
+          }
         } else {
           this.vessel.selectLane(1);
+          if (window.nauticalAudio) window.nauticalAudio.playBranchSelect();
         }
       }
       const centerPressed = input.consumePress("KeyC");
@@ -1491,12 +1601,14 @@
         this.plumbVelocity = 0;
         if (this.fork && this.fork.branches.C && !this.branchLocked) {
           this.selectedBranch = "C";
+          if (window.nauticalAudio) window.nauticalAudio.playBranchSelect();
         } else {
           this.vessel.setLane(1);
         }
         if (this.vesselStatus === "CAPSIZED" || this.vesselStatus === "TIPPING") {
           this.vesselStatus = "RECOVERING";
           this.recoveryProgress = 0;
+          if (window.nauticalAudio) window.nauticalAudio.playRecover();
         }
       }
       if (input.consumePress("KeyF")) {
@@ -1574,6 +1686,7 @@
           this.reversalState.triggered = true;
           this.reversalState.warning = true;
           this.reversalState.warningTimer = revCfg.warningSec ?? 2.0;
+          if (window.nauticalAudio) window.nauticalAudio.playWarning();
         }
         if (this.reversalState.warning) {
           this.reversalState.warningTimer = Math.max(0, this.reversalState.warningTimer - dt);
@@ -1639,8 +1752,20 @@
             b.collected = true;
             this.targetsCollected += 1;
             this.score += b.bonus;
+            if (window.nauticalAudio) window.nauticalAudio.playTargetCollect();
           }
         }
+      }
+
+      // Tempest Eye music ducking when inside Tempest Eye (C branch on Level 5)
+      if (window.nauticalAudio) {
+        const inTempestEye =
+          this.level.id === "tempest-crown" &&
+          this.fork &&
+          this.selectedBranch === "C" &&
+          prog >= this.fork.forkProgress &&
+          prog <= this.fork.mergeProgress;
+        window.nauticalAudio.setTempestEyeDucking(inTempestEye);
       }
 
       this.activeFriction = this.getActiveFriction();
@@ -1812,6 +1937,10 @@
       this.combo = 1;
       this.stableStreakTime = 0;
       this.score = Math.max(0, this.score - penaltyPoints);
+      if (window.nauticalAudio) {
+        if (penaltyPoints >= 90) window.nauticalAudio.playCollision();
+        else window.nauticalAudio.playWarning();
+      }
     }
 
     _updateScoringAndCompletion(dt) {
@@ -1886,6 +2015,11 @@
           stars = 1;
         }
 
+        const allTargetsReached =
+          this.targetsCollected >= (this.targetBeacons ? this.targetBeacons.length : 0);
+        const noTipping = !this._hadTipping && this.capsizes === 0;
+        const genuineCompletion = this.vessel.atFinish && allTargetsReached && noTipping;
+
         this.finalStats = {
           score: this.score,
           time: this.runTimer,
@@ -1897,13 +2031,25 @@
           capsizes: this.capsizes,
           completionBonus: this.completionBonus,
           stars,
+          allTargetsReached,
+          noTipping,
+          genuineCompletion,
         };
 
         const rec = this.levelRecords[this.currentLevelIndex];
         if (rec) {
           rec.bestScore = Math.max(rec.bestScore, this.score);
           rec.bestStars = Math.max(rec.bestStars, stars);
+          if (genuineCompletion) {
+            rec.completed = true;
+            const nextRec = this.levelRecords[this.currentLevelIndex + 1];
+            if (nextRec) {
+              nextRec.unlocked = true;
+            }
+          }
+          this._saveProgress();
         }
+        if (window.nauticalAudio) window.nauticalAudio.playComplete();
       }
     }
 
@@ -2013,6 +2159,7 @@
       if (isCritical) {
         this.tippingTimer += dt;
         this.vesselStatus = "TIPPING";
+        this._hadTipping = true;
 
         if (absHeel >= limits.capsizeDeg || this.tippingTimer >= 2.2) {
           this.vesselStatus = "CAPSIZED";
@@ -3967,8 +4114,35 @@
         }
       );
 
+      // Top-right quick buttons: GUIDE [H] & MAP [M]
+      DrawHelpers.drawRoundedRect(ctx, 660, 106, 56, 18, 4, {
+        fillStyle: state.screen === "GUIDE" ? "rgba(79, 209, 197, 0.20)" : "rgba(5, 13, 26, 0.86)",
+        strokeStyle: COLORS.seafoam,
+        lineWidth: 1,
+      });
+      DrawHelpers.drawText(ctx, "GUIDE [H]", 688, 115.5, {
+        font: "700 8.5px ui-monospace, SFMono-Regular, Menlo, monospace",
+        color: COLORS.seafoam,
+        align: "center",
+        baseline: "middle",
+      });
+
+      DrawHelpers.drawRoundedRect(ctx, 722, 106, 54, 18, 4, {
+        fillStyle: state.screen === "MAP" ? "rgba(212, 168, 83, 0.22)" : "rgba(5, 13, 26, 0.86)",
+        strokeStyle: COLORS.goldMid,
+        lineWidth: 1,
+      });
+      DrawHelpers.drawText(ctx, "MAP [M]", 749, 115.5, {
+        font: "700 8.5px ui-monospace, SFMono-Regular, Menlo, monospace",
+        color: COLORS.goldLight,
+        align: "center",
+        baseline: "middle",
+      });
+
       if (state.screen === "MAP") {
         this._renderLevelSelectOverlay(ctx, state, w, h);
+      } else if (state.screen === "GUIDE") {
+        this._renderInstructionsOverlay(ctx, w, h);
       } else if (state.routeCompleted && state.finalStats) {
         this._renderCompletionModal(ctx, state.finalStats, w, h);
       }
@@ -3976,7 +4150,7 @@
       // Bottom control hint bar
       DrawHelpers.drawText(
         ctx,
-        "W/S : Move Ship  •  ↑/D ↓/A : Angle  •  Q/E : Lane  •  C : Center  •  F : Friction  •  ←/→ : Compass  •  R : Replay",
+        "W/S : Move Ship  •  ↑/D ↓/A : Angle  •  Q/C/E : Branch  •  F : Friction  •  M : Map  •  H : Guide  •  R : Replay",
         w / 2,
         h - 14,
         {
@@ -4131,31 +4305,59 @@
       CONFIG.LEVELS.forEach((lvl, idx) => {
         const { x: cx, y: cardY, w: cardW, h: cardH } = cards[idx];
         const isCurrent = idx === state.currentLevelIndex;
-        const rec = state.levelRecords[idx] || { bestScore: 0, bestStars: 0 };
+        const rec = state.levelRecords[idx] || {
+          unlocked: idx === 0,
+          completed: false,
+          bestScore: 0,
+          bestStars: 0,
+        };
+        const unlocked = state.isLevelUnlocked(idx);
 
         DrawHelpers.drawRoundedRect(ctx, cx, cardY, cardW, cardH, 10, {
-          fillStyle: isCurrent
-            ? "rgba(13, 31, 58, 0.96)"
-            : "rgba(7, 18, 36, 0.92)",
-          strokeStyle: isCurrent ? COLORS.goldLight : COLORS.compassRing,
-          lineWidth: isCurrent ? 2 : 1.2,
+          fillStyle: !unlocked
+            ? "rgba(5, 11, 22, 0.88)"
+            : isCurrent
+              ? "rgba(13, 31, 58, 0.96)"
+              : "rgba(7, 18, 36, 0.92)",
+          strokeStyle: !unlocked
+            ? "rgba(127, 151, 184, 0.25)"
+            : rec.completed
+              ? "#38e8b0"
+              : isCurrent
+                ? COLORS.goldLight
+                : COLORS.compassRing,
+          lineWidth: isCurrent && unlocked ? 2 : 1.2,
         });
 
         DrawHelpers.drawText(ctx, lvl.chartCode || `CHART 0${idx + 1}`, cx + cardW * 0.5, cardY + 18, {
           font: "700 9.5px ui-monospace, SFMono-Regular, Menlo, monospace",
-          color: COLORS.seafoam,
+          color: unlocked ? COLORS.seafoam : COLORS.textMuted,
           align: "center",
         });
 
+        if (rec.completed) {
+          DrawHelpers.drawText(ctx, "✓", cx + cardW - 14, cardY + 18, {
+            font: "700 12px system-ui",
+            color: "#38e8b0",
+            align: "center",
+          });
+        } else if (!unlocked) {
+          DrawHelpers.drawText(ctx, "🔒", cx + cardW - 14, cardY + 18, {
+            font: "700 10px system-ui",
+            color: COLORS.textMuted,
+            align: "center",
+          });
+        }
+
         DrawHelpers.drawText(ctx, lvl.name.replace(/^Chart 05:\s*/i, ""), cx + cardW * 0.5, cardY + 38, {
           font: "700 11.5px 'Palatino Linotype', 'Book Antiqua', Palatino, Georgia, serif",
-          color: COLORS.goldLight,
+          color: unlocked ? COLORS.goldLight : COLORS.textMuted,
           align: "center",
         });
 
         DrawHelpers.drawText(ctx, lvl.difficulty.label, cx + cardW * 0.5, cardY + 58, {
           font: "700 9px ui-monospace, SFMono-Regular, Menlo, monospace",
-          color: lvl.difficulty.color,
+          color: unlocked ? lvl.difficulty.color : "rgba(127, 151, 184, 0.5)",
           align: "center",
         });
 
@@ -4187,30 +4389,120 @@
 
         DrawHelpers.drawText(
           ctx,
-          rec.bestScore > 0 ? `BEST ${rec.bestScore}` : `TARGET ${lvl.targets.targetScore}`,
+          !unlocked
+            ? "COMPLETE PREV"
+            : rec.bestScore > 0
+              ? `BEST ${rec.bestScore}`
+              : `TARGET ${lvl.targets.targetScore}`,
           cx + cardW * 0.5,
           cardY + 134,
           {
             font: "600 9.5px ui-monospace, SFMono-Regular, Menlo, monospace",
-            color: rec.bestScore > 0 ? COLORS.textPrimary : COLORS.textMuted,
+            color: rec.bestScore > 0 && unlocked ? COLORS.textPrimary : COLORS.textMuted,
             align: "center",
           }
         );
 
+        const btnLabel = !unlocked
+          ? "LOCKED"
+          : rec.completed
+            ? `REPLAY [${idx + 1}]`
+            : `SAIL [${idx + 1}]`;
+        const btnColor = !unlocked ? COLORS.textMuted : rec.completed ? "#38e8b0" : COLORS.seafoam;
         DrawHelpers.drawRoundedRect(ctx, cx + 18, cardY + 154, cardW - 36, 22, 4, {
-          fillStyle: "rgba(79, 209, 197, 0.14)",
-          strokeStyle: COLORS.seafoam,
+          fillStyle: !unlocked ? "rgba(24, 38, 62, 0.35)" : "rgba(79, 209, 197, 0.14)",
+          strokeStyle: !unlocked ? "rgba(127, 151, 184, 0.3)" : btnColor,
           lineWidth: 1,
         });
-        DrawHelpers.drawText(ctx, `SAIL [${idx + 1}]`, cx + cardW * 0.5, cardY + 165.5, {
+        DrawHelpers.drawText(ctx, btnLabel, cx + cardW * 0.5, cardY + 165.5, {
           font: "700 9.5px ui-monospace, SFMono-Regular, Menlo, monospace",
-          color: COLORS.seafoam,
+          color: btnColor,
           align: "center",
           baseline: "middle",
         });
       });
 
       ctx.restore();
+    }
+
+    _renderInstructionsOverlay(ctx, width, height) {
+      const { COLORS } = CONFIG;
+      const mw = 540;
+      const mh = 356;
+      const mx = (width - mw) * 0.5;
+      const my = (height - mh) * 0.5 - 6;
+
+      ctx.save();
+      ctx.fillStyle = "rgba(4, 10, 20, 0.84)";
+      ctx.fillRect(0, 0, width, height);
+
+      ctx.shadowColor = "rgba(0, 0, 0, 0.85)";
+      ctx.shadowBlur = 24;
+      DrawHelpers.drawRoundedRect(ctx, mx, my, mw, mh, 12, {
+        fillStyle: "rgba(8, 20, 38, 0.97)",
+        strokeStyle: COLORS.goldMid,
+        lineWidth: 2,
+      });
+      ctx.restore();
+
+      DrawHelpers.drawText(ctx, "NAUTICAL BRIDGE & CONTROL GUIDE", width * 0.5, my + 24, {
+        font: "700 17px 'Palatino Linotype', 'Book Antiqua', Palatino, Georgia, serif",
+        color: COLORS.goldLight,
+        align: "center",
+      });
+
+      const sections = [
+        {
+          title: "VESSEL & INSTRUMENT CONTROLS",
+          color: COLORS.seafoam,
+          lines: [
+            "W / S            : Sail Forward / Reverse (release to decelerate)",
+            "↑ / D  &  ↓ / A  : Adjust Inclinometer Heel Angle",
+            "← / →  or  Drag  : Steer Azimuth Compass / Drag Needle & Plumb Bob",
+            "Q / C / E        : Select Route Lane or Forked Tide Branch",
+            "C                : Center Level & Recover from Tipping/Capsize",
+            "F  |  M  |  R    : Toggle Friction (HIGH/ZERO)  |  Sea Chart Map  |  Replay",
+          ],
+        },
+        {
+          title: "VOYAGE RULES, HAZARDS & UNLOCKING",
+          color: COLORS.goldLight,
+          lines: [
+            "• Keep heel in STABLE (<18°) to build x1–x5 combos; avoid CRITICAL tipping.",
+            "• Collect all Target Beacons, avoid rocks/drifting debris & time SHUT gates.",
+            "• Reach FINISH with all targets and zero tipping to unlock the next chart.",
+          ],
+        },
+      ];
+
+      let y = my + 56;
+      for (const sec of sections) {
+        DrawHelpers.drawText(ctx, sec.title, mx + 26, y, {
+          font: "700 10.5px ui-monospace, SFMono-Regular, Menlo, monospace",
+          color: sec.color,
+        });
+        y += 20;
+        for (const line of sec.lines) {
+          DrawHelpers.drawText(ctx, line, mx + 26, y, {
+            font: "500 11px ui-monospace, SFMono-Regular, Menlo, monospace",
+            color: COLORS.textPrimary,
+          });
+          y += 20;
+        }
+        y += 12;
+      }
+
+      DrawHelpers.drawRoundedRect(ctx, width * 0.5 - 104, my + mh - 40, 208, 26, 5, {
+        fillStyle: "rgba(79, 209, 197, 0.14)",
+        strokeStyle: COLORS.seafoam,
+        lineWidth: 1.2,
+      });
+      DrawHelpers.drawText(ctx, "CLICK OR PRESS [H] TO SAIL", width * 0.5, my + mh - 26.5, {
+        font: "700 10px ui-monospace, SFMono-Regular, Menlo, monospace",
+        color: COLORS.seafoam,
+        align: "center",
+        baseline: "middle",
+      });
     }
 
     _renderNauticalTitle(ctx, width) {
@@ -4334,6 +4626,49 @@
     const input = new InputManager(canvas, viewport);
     const state = new NauticalState();
     const renderer = new Renderer(canvas, viewport);
+
+    // Bind audio UI controls & sync persisted settings
+    const audio = window.nauticalAudio;
+    const btnMusic = document.getElementById("btn-music");
+    const btnSfx = document.getElementById("btn-sfx");
+    const btnMute = document.getElementById("btn-mute");
+    const volMusic = document.getElementById("vol-music");
+    const volSfx = document.getElementById("vol-sfx");
+
+    if (audio && btnMusic && btnSfx && btnMute && volMusic && volSfx) {
+      const syncAudioUI = () => {
+        btnMusic.classList.toggle("active", audio.settings.musicEnabled);
+        btnSfx.classList.toggle("active", audio.settings.sfxEnabled);
+        btnMute.classList.toggle("muted", audio.settings.muted);
+        volMusic.value = String(Math.round(audio.settings.musicVolume * 100));
+        volSfx.value = String(Math.round(audio.settings.sfxVolume * 100));
+      };
+      syncAudioUI();
+
+      btnMusic.addEventListener("click", () => {
+        audio.unlock();
+        audio.setMusicEnabled(!audio.settings.musicEnabled);
+        syncAudioUI();
+      });
+      btnSfx.addEventListener("click", () => {
+        audio.unlock();
+        audio.setSfxEnabled(!audio.settings.sfxEnabled);
+        syncAudioUI();
+      });
+      btnMute.addEventListener("click", () => {
+        audio.unlock();
+        audio.setMuted(!audio.settings.muted);
+        syncAudioUI();
+      });
+      volMusic.addEventListener("input", (e) => {
+        audio.unlock();
+        audio.setMusicVolume(Number(e.target.value) / 100);
+      });
+      volSfx.addEventListener("input", (e) => {
+        audio.unlock();
+        audio.setSfxVolume(Number(e.target.value) / 100);
+      });
+    }
 
     activeLoop = new AnimationLoop({
       onUpdate: (dt) => state.update(dt, input),

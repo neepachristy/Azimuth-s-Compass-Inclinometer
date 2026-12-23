@@ -71,3 +71,55 @@ body {
   touch-action: none;
   cursor: crosshair;
 }
+
+#audio-bar {
+  position: absolute;
+  bottom: 34px;
+  right: 14px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  border-radius: 7px;
+  background: rgba(5, 13, 26, 0.90);
+  border: 1px solid rgba(212, 168, 83, 0.45);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(4px);
+  z-index: 10;
+}
+
+.audio-btn {
+  background: rgba(13, 31, 58, 0.92);
+  color: var(--text-muted);
+  border: 1px solid var(--navy-border);
+  border-radius: 4px;
+  padding: 3px 7px;
+  font: 700 9.5px ui-monospace, SFMono-Regular, Menlo, monospace;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.audio-btn:hover {
+  border-color: var(--brass-accent);
+  color: #e6f0fa;
+}
+
+.audio-btn.active {
+  color: var(--seafoam-glow);
+  border-color: var(--seafoam-glow);
+  background: rgba(79, 209, 197, 0.12);
+}
+
+.audio-btn.muted {
+  color: #ff5c5c;
+  border-color: #ff5c5c;
+  background: rgba(255, 92, 92, 0.12);
+}
+
+#audio-bar input[type="range"] {
+  width: clamp(36px, 6vw, 54px);
+  height: 4px;
+  accent-color: var(--brass-accent);
+  cursor: pointer;
+}

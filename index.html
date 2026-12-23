@@ -6,6 +6,7 @@
   <title>Azimuth Needle — 2D Nautical Inclinometer</title>
   <link rel="stylesheet" href="style.css" />
   <script defer src="js/levels.js"></script>
+  <script defer src="js/audio.js"></script>
   <script defer src="js/main.js"></script>
 </head>
 <body>
@@ -19,6 +20,13 @@
       >
         Your browser does not support the HTML5 Canvas element.
       </canvas>
+      <div id="audio-bar" aria-label="Audio Controls">
+        <button type="button" id="btn-music" class="audio-btn active">MUS</button>
+        <input type="range" id="vol-music" min="0" max="100" value="45" aria-label="Music volume" />
+        <button type="button" id="btn-sfx" class="audio-btn active">SFX</button>
+        <input type="range" id="vol-sfx" min="0" max="100" value="65" aria-label="SFX volume" />
+        <button type="button" id="btn-mute" class="audio-btn">MUTE</button>
+      </div>
     </div>
   </main>
 </body>
