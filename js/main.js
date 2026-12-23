@@ -281,17 +281,22 @@
     ],
     routeHalfWidth: 18,
     routeWaypoints: [
-      [118, 548],
-      [238, 514],
-      [196, 376],
+      [118, 534],
+      [238, 506],
+      [196, 374],
       [252, 246],
-      [212, 126],
-      [398, 92],
-      [576, 128],
+      [212, 130],
+      [398, 96],
+      [576, 130],
       [548, 252],
       [602, 368],
-      [556, 496],
-      [682, 542],
+      [556, 494],
+      [682, 534],
+    ],
+    routeLabels: [
+      { text: "WEST SOUND", x: 146, y: 318, angleDeg: -72 },
+      { text: "NORTH PASS", x: 398, y: 78, angleDeg: 0 },
+      { text: "EAST CHANNEL", x: 650, y: 316, angleDeg: 74 },
     ],
   });
 
@@ -917,6 +922,39 @@
       ctx.textBaseline = baseline;
       ctx.fillText(text, x, y);
     },
+
+    drawRoundedRect(
+      ctx,
+      x,
+      y,
+      width,
+      height,
+      radius,
+      { fillStyle, strokeStyle, lineWidth = 1 } = {}
+    ) {
+      const r = Math.min(radius, width * 0.5, height * 0.5);
+      ctx.beginPath();
+      ctx.moveTo(x + r, y);
+      ctx.lineTo(x + width - r, y);
+      ctx.quadraticCurveTo(x + width, y, x + width, y + r);
+      ctx.lineTo(x + width, y + height - r);
+      ctx.quadraticCurveTo(x + width, y + height, x + width - r, y + height);
+      ctx.lineTo(x + r, y + height);
+      ctx.quadraticCurveTo(x, y + height, x, y + height - r);
+      ctx.lineTo(x, y + r);
+      ctx.quadraticCurveTo(x, y, x + r, y);
+      ctx.closePath();
+
+      if (fillStyle) {
+        ctx.fillStyle = fillStyle;
+        ctx.fill();
+      }
+      if (strokeStyle) {
+        ctx.lineWidth = lineWidth;
+        ctx.strokeStyle = strokeStyle;
+        ctx.stroke();
+      }
+    },
   };
 
   /**
@@ -965,10 +1003,11 @@
       this._renderChartGrid(ctx, w, h);
       this._renderWaveSwells(ctx, w, state.elapsed);
       this._renderShallowReefs(ctx);
-      this._renderSailingRoute(ctx, state.route);
+      this._renderSailingRoute(ctx, state.route, state.elapsed);
       this._renderIslands(ctx);
       this._renderRocks(ctx);
       this._renderBuoys(ctx, state.elapsed);
+      this._renderRouteLabels(ctx, state.route);
       this._renderFloatingMotes(ctx, state);
       this._renderAtmosphericVignette(ctx, w, h);
 
@@ -1059,7 +1098,7 @@
       }
     }
 
-    _renderSailingRoute(ctx, route) {
+    _renderSailingRoute(ctx, route, elapsed) {
       if (!route || route.samples.length < 2) return;
       const { COLORS } = CONFIG;
       const { samples, leftBoundary, rightBoundary } = route;
@@ -1121,7 +1160,143 @@
       ctx.stroke();
       ctx.setLineDash([]);
 
+      this._renderRouteChevrons(ctx, route, elapsed);
+      this._renderRouteEndpoints(ctx, route, elapsed);
+
       ctx.restore();
+    }
+
+    _renderRouteChevrons(ctx, route, elapsed) {
+      const spacing = 48;
+      const startDist = 28;
+      const endDist = route.totalLength - 28;
+
+      for (let dist = startDist, idx = 0; dist <= endDist; dist += spacing, idx++) {
+        const pt = route.sampleAtDistance(dist);
+        if (!pt) continue;
+
+        // Animated forward shimmer along the route
+        const wave = 0.5 + 0.5 * Math.sin(elapsed * 3.0 - idx * 0.75);
+        const alpha = 0.35 + wave * 0.45;
+        const angle = Math.atan2(pt.ty, pt.tx);
+
+        ctx.save();
+        ctx.translate(pt.x, pt.y);
+        ctx.rotate(angle);
+        ctx.beginPath();
+        ctx.moveTo(-4, -5.5);
+        ctx.lineTo(4.5, 0);
+        ctx.lineTo(-4, 5.5);
+        ctx.lineWidth = 1.8;
+        ctx.strokeStyle = `rgba(250, 229, 165, ${alpha.toFixed(3)})`;
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    _renderRouteEndpoints(ctx, route, elapsed) {
+      const { COLORS } = CONFIG;
+      const startPt = route.samples[0];
+      const endPt = route.samples[route.samples.length - 1];
+      const pulse = 0.5 + 0.5 * Math.sin(elapsed * 2.6);
+
+      const drawMarker = (pt, label, accentColor, glowRgba, badgeOffsetX, badgeOffsetY) => {
+        // Outer beacon pulse ring
+        DrawHelpers.drawCircle(ctx, pt.x, pt.y, 11 + pulse * 4, {
+          strokeStyle: glowRgba,
+          lineWidth: 1.5,
+        });
+
+        // Inner medallion
+        DrawHelpers.drawCircle(ctx, pt.x, pt.y, 7.5, {
+          fillStyle: COLORS.bgTop,
+          strokeStyle: accentColor,
+          lineWidth: 2,
+        });
+
+        // Center diamond pip
+        DrawHelpers.drawPolygon(
+          ctx,
+          [
+            [pt.x, pt.y - 3.5],
+            [pt.x + 3.5, pt.y],
+            [pt.x, pt.y + 3.5],
+            [pt.x - 3.5, pt.y],
+          ],
+          { fillStyle: accentColor }
+        );
+
+        // Pill badge kept safely inside 800x600 bounds
+        const badgeW = 54;
+        const badgeH = 18;
+        const bx = MathUtils.clamp(pt.x + badgeOffsetX - badgeW * 0.5, 18, CONFIG.LOGICAL_WIDTH - badgeW - 18);
+        const by = MathUtils.clamp(pt.y + badgeOffsetY - badgeH * 0.5, 18, CONFIG.LOGICAL_HEIGHT - badgeH - 30);
+
+        DrawHelpers.drawRoundedRect(ctx, bx, by, badgeW, badgeH, 5, {
+          fillStyle: "rgba(5, 14, 28, 0.90)",
+          strokeStyle: accentColor,
+          lineWidth: 1.25,
+        });
+
+        DrawHelpers.drawText(ctx, label, bx + badgeW * 0.5, by + badgeH * 0.5 + 0.5, {
+          font: "700 9.5px ui-monospace, SFMono-Regular, Menlo, monospace",
+          color: accentColor,
+          align: "center",
+          baseline: "middle",
+        });
+      };
+
+      drawMarker(
+        startPt,
+        "START",
+        COLORS.seafoam,
+        `rgba(79, 209, 197, ${(0.28 + pulse * 0.25).toFixed(3)})`,
+        -34,
+        24
+      );
+
+      drawMarker(
+        endPt,
+        "FINISH",
+        COLORS.goldLight,
+        `rgba(250, 229, 165, ${(0.28 + pulse * 0.25).toFixed(3)})`,
+        34,
+        24
+      );
+    }
+
+    _renderRouteLabels(ctx, route) {
+      const { COLORS } = CONFIG;
+
+      // Waterway passage labels
+      for (const item of CHART_DATA.routeLabels) {
+        ctx.save();
+        ctx.translate(item.x, item.y);
+        ctx.rotate(MathUtils.degToRad(item.angleDeg));
+        DrawHelpers.drawText(ctx, item.text, 0, 0, {
+          font: "600 9.5px 'Palatino Linotype', 'Book Antiqua', Palatino, Georgia, serif",
+          color: "rgba(212, 168, 83, 0.62)",
+          align: "center",
+          baseline: "middle",
+        });
+        ctx.restore();
+      }
+
+      // Polished map scale bar & route distance legend in lower-left safe area
+      const scaleX = 24;
+      const scaleY = 556;
+      DrawHelpers.drawLine(ctx, scaleX, scaleY, scaleX + 64, scaleY, "rgba(160, 190, 224, 0.45)", 1.5);
+      DrawHelpers.drawLine(ctx, scaleX, scaleY - 3, scaleX, scaleY + 3, "rgba(160, 190, 224, 0.55)", 1.5);
+      DrawHelpers.drawLine(ctx, scaleX + 32, scaleY - 2, scaleX + 32, scaleY + 2, "rgba(160, 190, 224, 0.45)", 1);
+      DrawHelpers.drawLine(ctx, scaleX + 64, scaleY - 3, scaleX + 64, scaleY + 3, "rgba(160, 190, 224, 0.55)", 1.5);
+
+      const nmLength = (route.totalLength / 160).toFixed(1);
+      DrawHelpers.drawText(ctx, `0        1        2 NM  •  ROUTE ${nmLength} NM`, scaleX, scaleY - 12, {
+        font: "600 9px ui-monospace, SFMono-Regular, Menlo, monospace",
+        color: COLORS.textMuted,
+        align: "left",
+        baseline: "top",
+      });
     }
 
     _renderIslands(ctx) {
