@@ -37,21 +37,25 @@
       needleNorth: "#ff5c5c",
       needleSouth: "#8ba6c7",
       brass: "#d4a853",
+      goldLight: "#fae5a5",
+      goldMid: "#d4a853",
+      goldDark: "#9b7228",
       seafoam: "#4fd1c5",
       target: "#38e8b0",
       textPrimary: "#e6f0fa",
       textMuted: "#7f97b8",
     },
+    MOTE_COUNT: 26,
     COMPASS: {
       cx: 400,
-      cy: 268,
-      outerRadius: 175,
-      innerRadius: 142,
+      cy: 280,
+      outerRadius: 168,
+      innerRadius: 136,
     },
     INCLINOMETER: {
       cx: 400,
-      cy: 470,
-      radius: 92,
+      cy: 476,
+      radius: 84,
       maxAngleDeg: 45,
     },
   });
@@ -510,10 +514,45 @@
       this.heelTrimDeg = 0;
       this.heelVelocity = 0;
       this.seaState = 1.0;
+      this.motes = this._createMotes(CONFIG.MOTE_COUNT);
+    }
+
+    _createMotes(count) {
+      const motes = [];
+      for (let i = 0; i < count; i++) {
+        // Deterministic golden-ratio distribution across the 800x600 chart
+        const u = ((i * 0.61803398875) % 1);
+        const v = (((i + 3) * 0.38196601125) % 1);
+        motes.push({
+          x: 24 + u * (CONFIG.LOGICAL_WIDTH - 48),
+          y: 24 + v * (CONFIG.LOGICAL_HEIGHT - 48),
+          radius: 1.0 + (i % 4) * 0.45,
+          vx: 4 + (i % 5) * 1.8,
+          vy: -2.2 + ((i % 3) - 1) * 1.4,
+          phase: i * 0.85,
+          alpha: 0.25 + (i % 5) * 0.11,
+          warm: i % 3 === 0,
+        });
+      }
+      return motes;
+    }
+
+    _updateMotes(dt) {
+      const { LOGICAL_WIDTH: w, LOGICAL_HEIGHT: h } = CONFIG;
+      for (const m of this.motes) {
+        m.x += (m.vx + Math.sin(this.elapsed * 0.7 + m.phase) * 3.5) * dt;
+        m.y += (m.vy + Math.cos(this.elapsed * 0.55 + m.phase) * 2.5) * dt;
+
+        if (m.x > w + 12) m.x = -12;
+        if (m.x < -12) m.x = w + 12;
+        if (m.y > h + 12) m.y = -12;
+        if (m.y < -12) m.y = h + 12;
+      }
     }
 
     update(dt, input) {
       this.elapsed += dt;
+      this._updateMotes(dt);
 
       // Azimuth / heading control via keyboard
       let turnInput = 0;
@@ -751,6 +790,8 @@
       this._renderIslands(ctx);
       this._renderRocks(ctx);
       this._renderBuoys(ctx, state.elapsed);
+      this._renderFloatingMotes(ctx, state);
+      this._renderAtmosphericVignette(ctx, w, h);
 
       ctx.restore();
     }
@@ -946,20 +987,77 @@
     }
 
     _renderWaveSwells(ctx, width, elapsed) {
-      ctx.strokeStyle = "rgba(79, 209, 197, 0.06)";
-      ctx.lineWidth = 1.5;
-      for (let row = 0; row < 3; row++) {
-        const baseY = 120 + row * 190;
+      // Multi-layered ocean swell ribbons
+      for (let row = 0; row < 5; row++) {
+        const baseY = 78 + row * 116;
+        const speed = 0.65 + row * 0.14;
+        const amp = 6 + (row % 2) * 3;
+        ctx.strokeStyle =
+          row % 2 === 0
+            ? "rgba(79, 209, 197, 0.075)"
+            : "rgba(126, 174, 232, 0.055)";
+        ctx.lineWidth = 1.4;
         ctx.beginPath();
-        for (let x = 0; x <= width; x += 20) {
+        for (let x = 0; x <= width; x += 18) {
           const y =
             baseY +
-            Math.sin(x * 0.014 + elapsed * (0.7 + row * 0.15) + row) * 8;
+            Math.sin(x * 0.015 + elapsed * speed + row * 1.3) * amp +
+            Math.cos(x * 0.008 - elapsed * 0.4 + row) * 2.5;
           if (x === 0) ctx.moveTo(x, y);
           else ctx.lineTo(x, y);
         }
         ctx.stroke();
       }
+
+      // Drifting seafoam wave crests across open water
+      ctx.lineCap = "round";
+      for (let i = 0; i < 8; i++) {
+        const crestX = ((i * 113 + elapsed * (14 + (i % 3) * 4)) % (width + 80)) - 40;
+        const crestY = 105 + ((i * 71) % 410) + Math.sin(elapsed * 1.2 + i) * 3;
+        const fade = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(elapsed * 1.6 + i * 1.7));
+        ctx.strokeStyle = `rgba(182, 228, 245, ${(0.11 * fade).toFixed(3)})`;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(crestX - 14, crestY + 1.5);
+        ctx.quadraticCurveTo(crestX, crestY - 3, crestX + 14, crestY + 1.5);
+        ctx.stroke();
+      }
+    }
+
+    _renderFloatingMotes(ctx, state) {
+      for (const m of state.motes) {
+        const twinkle =
+          0.55 + 0.45 * Math.sin(state.elapsed * 2.2 + m.phase);
+        const alpha = m.alpha * twinkle;
+        const glowColor = m.warm
+          ? `rgba(247, 226, 166, ${(alpha * 0.32).toFixed(3)})`
+          : `rgba(79, 209, 197, ${(alpha * 0.30).toFixed(3)})`;
+        const coreColor = m.warm
+          ? `rgba(250, 232, 180, ${alpha.toFixed(3)})`
+          : `rgba(165, 243, 235, ${alpha.toFixed(3)})`;
+
+        DrawHelpers.drawCircle(ctx, m.x, m.y, m.radius * 2.6, {
+          fillStyle: glowColor,
+        });
+        DrawHelpers.drawCircle(ctx, m.x, m.y, m.radius, {
+          fillStyle: coreColor,
+        });
+      }
+    }
+
+    _renderAtmosphericVignette(ctx, width, height) {
+      const grad = ctx.createRadialGradient(
+        width * 0.5,
+        height * 0.48,
+        height * 0.32,
+        width * 0.5,
+        height * 0.5,
+        width * 0.68
+      );
+      grad.addColorStop(0, "rgba(4, 10, 20, 0)");
+      grad.addColorStop(1, "rgba(3, 8, 16, 0.48)");
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, width, height);
     }
 
     _renderAzimuthCompass(ctx, state) {
@@ -970,11 +1068,90 @@
 
       this._renderCompassBezel(ctx);
       this._renderCompassTicks(ctx);
+      this._renderCompassRose16Point(ctx);
       this._renderCompassCardinals(ctx);
       this._renderTargetBearingBug(ctx, state.targetBearingDeg);
       this._renderAzimuthNeedle(ctx, state.headingDeg);
 
       ctx.restore();
+    }
+
+    _renderCompassRose16Point(ctx) {
+      const { innerRadius } = CONFIG.COMPASS;
+      const { COLORS } = CONFIG;
+
+      // Subtle inner filigree rings
+      DrawHelpers.drawCircle(ctx, 0, 0, innerRadius - 30, {
+        strokeStyle: "rgba(212, 168, 83, 0.16)",
+        lineWidth: 1,
+      });
+      DrawHelpers.drawCircle(ctx, 0, 0, 46, {
+        strokeStyle: "rgba(79, 209, 197, 0.16)",
+        lineWidth: 1,
+      });
+
+      const drawRosePoint = (angleDeg, length, halfWidth, lightColor, darkColor) => {
+        ctx.save();
+        ctx.rotate(MathUtils.degToRad(angleDeg));
+        // Left facet
+        DrawHelpers.drawPolygon(
+          ctx,
+          [
+            [0, -length],
+            [0, 0],
+            [-halfWidth, -length * 0.24],
+          ],
+          { fillStyle: lightColor }
+        );
+        // Right facet
+        DrawHelpers.drawPolygon(
+          ctx,
+          [
+            [0, -length],
+            [halfWidth, -length * 0.24],
+            [0, 0],
+          ],
+          { fillStyle: darkColor }
+        );
+        ctx.restore();
+      };
+
+      // 8 Secondary (half-wind) points: NNE, ENE, ESE, SSE, SSW, WSW, WNW, NNW
+      for (let i = 0; i < 8; i++) {
+        const deg = 22.5 + i * 45;
+        drawRosePoint(
+          deg,
+          innerRadius - 46,
+          5.5,
+          "rgba(148, 178, 212, 0.26)",
+          "rgba(72, 102, 138, 0.24)"
+        );
+      }
+
+      // 4 Intercardinal points: NE, SE, SW, NW
+      for (let i = 0; i < 4; i++) {
+        const deg = 45 + i * 90;
+        drawRosePoint(
+          deg,
+          innerRadius - 32,
+          8.5,
+          "rgba(212, 168, 83, 0.36)",
+          "rgba(130, 96, 36, 0.32)"
+        );
+      }
+
+      // 4 Cardinal points: N, E, S, W
+      for (let i = 0; i < 4; i++) {
+        const deg = i * 90;
+        const isNorth = deg === 0;
+        drawRosePoint(
+          deg,
+          innerRadius - 20,
+          11,
+          isNorth ? "rgba(250, 229, 165, 0.55)" : COLORS.goldMid,
+          isNorth ? "rgba(196, 146, 56, 0.50)" : "rgba(122, 88, 30, 0.45)"
+        );
+      }
     }
 
     _renderCompassBezel(ctx) {
@@ -1022,29 +1199,43 @@
     _renderCompassCardinals(ctx) {
       const { innerRadius } = CONFIG.COMPASS;
       const { COLORS } = CONFIG;
-      const cardinals = [
-        { label: "N", deg: 0, color: COLORS.needleNorth },
-        { label: "NE", deg: 45, color: COLORS.textMuted },
-        { label: "E", deg: 90, color: COLORS.cardinal },
-        { label: "SE", deg: 135, color: COLORS.textMuted },
-        { label: "S", deg: 180, color: COLORS.cardinal },
-        { label: "SW", deg: 225, color: COLORS.textMuted },
-        { label: "W", deg: 270, color: COLORS.cardinal },
-        { label: "NW", deg: 315, color: COLORS.textMuted },
+      const points16 = [
+        { label: "N", deg: 0, tier: 1, color: COLORS.needleNorth },
+        { label: "NNE", deg: 22.5, tier: 3, color: "rgba(127, 151, 184, 0.65)" },
+        { label: "NE", deg: 45, tier: 2, color: COLORS.brass },
+        { label: "ENE", deg: 67.5, tier: 3, color: "rgba(127, 151, 184, 0.65)" },
+        { label: "E", deg: 90, tier: 1, color: COLORS.cardinal },
+        { label: "ESE", deg: 112.5, tier: 3, color: "rgba(127, 151, 184, 0.65)" },
+        { label: "SE", deg: 135, tier: 2, color: COLORS.brass },
+        { label: "SSE", deg: 157.5, tier: 3, color: "rgba(127, 151, 184, 0.65)" },
+        { label: "S", deg: 180, tier: 1, color: COLORS.cardinal },
+        { label: "SSW", deg: 202.5, tier: 3, color: "rgba(127, 151, 184, 0.65)" },
+        { label: "SW", deg: 225, tier: 2, color: COLORS.brass },
+        { label: "WSW", deg: 247.5, tier: 3, color: "rgba(127, 151, 184, 0.65)" },
+        { label: "W", deg: 270, tier: 1, color: COLORS.cardinal },
+        { label: "WNW", deg: 292.5, tier: 3, color: "rgba(127, 151, 184, 0.65)" },
+        { label: "NW", deg: 315, tier: 2, color: COLORS.brass },
+        { label: "NNW", deg: 337.5, tier: 3, color: "rgba(127, 151, 184, 0.65)" },
       ];
 
-      const rLabel = innerRadius - 16;
-      for (const c of cardinals) {
-        const rad = MathUtils.degToRad(c.deg - 90);
+      const rLabel = innerRadius - 14;
+      for (const p of points16) {
+        const rad = MathUtils.degToRad(p.deg - 90);
+        const font =
+          p.tier === 1
+            ? "700 14px 'Palatino Linotype', 'Book Antiqua', Palatino, Georgia, serif"
+            : p.tier === 2
+              ? "600 10px system-ui"
+              : "500 8.5px system-ui";
+
         DrawHelpers.drawText(
           ctx,
-          c.label,
+          p.label,
           Math.cos(rad) * rLabel,
           Math.sin(rad) * rLabel,
           {
-            font:
-              c.label.length === 1 ? "700 15px system-ui" : "600 11px system-ui",
-            color: c.color,
+            font,
+            color: p.color,
             align: "center",
             baseline: "middle",
           }
@@ -1182,27 +1373,27 @@
 
     _renderHUD(ctx, state) {
       const { LOGICAL_WIDTH: w, LOGICAL_HEIGHT: h, COLORS } = CONFIG;
-      const monoFont = "600 13px ui-monospace, SFMono-Regular, Menlo, monospace";
+      const monoFont = "600 12.5px ui-monospace, SFMono-Regular, Menlo, monospace";
 
-      DrawHelpers.drawText(ctx, "AZIMUTH NEEDLE // INCLINOMETER", 24, 20, {
-        font: "700 14px system-ui",
-        color: COLORS.seafoam,
-      });
+      this._renderNauticalTitle(ctx, w);
+
+      // Top-left bearing telemetry
       DrawHelpers.drawText(
         ctx,
         `HDG  ${MathUtils.formatDeg(state.headingDeg, 1).padStart(6, " ")}`,
         24,
-        44,
+        24,
         { font: monoFont, color: COLORS.textPrimary }
       );
       DrawHelpers.drawText(
         ctx,
         `BRG  ${MathUtils.formatDeg(state.targetBearingDeg, 1).padStart(6, " ")}`,
         24,
-        64,
+        44,
         { font: monoFont, color: COLORS.target }
       );
 
+      // Top-right inclinometer telemetry
       const side =
         Math.abs(state.heelDeg) < 0.2
           ? "LVL"
@@ -1213,20 +1404,72 @@
         ctx,
         `INC  ${Math.abs(state.heelDeg).toFixed(1)}° ${side}`,
         w - 24,
-        44,
+        24,
         { font: monoFont, color: COLORS.brass, align: "right" }
       );
 
+      // Bottom control hint bar
       DrawHelpers.drawText(
         ctx,
         "A / D or ← / → : Steer Azimuth   •   W / S or ↑ / ↓ : Trim Heel   •   Drag : Aim Needle   •   R : Reset",
         w / 2,
         h - 14,
         {
-          font: "500 12px system-ui",
+          font: "500 11.5px system-ui",
           color: COLORS.textMuted,
           align: "center",
           baseline: "bottom",
+        }
+      );
+    }
+
+    _renderNauticalTitle(ctx, width) {
+      const { COLORS } = CONFIG;
+      const cx = width * 0.5;
+
+      ctx.save();
+      const titleGrad = ctx.createLinearGradient(cx - 140, 20, cx + 140, 52);
+      titleGrad.addColorStop(0, COLORS.goldDark);
+      titleGrad.addColorStop(0.35, COLORS.goldLight);
+      titleGrad.addColorStop(0.65, COLORS.goldMid);
+      titleGrad.addColorStop(1, COLORS.goldDark);
+
+      ctx.shadowColor = "rgba(0, 0, 0, 0.75)";
+      ctx.shadowBlur = 8;
+      ctx.shadowOffsetY = 2;
+
+      DrawHelpers.drawText(ctx, "A Z I M U T H   N E E D L E", cx, 22, {
+        font: "700 21px 'Palatino Linotype', 'Book Antiqua', Palatino, Georgia, serif",
+        color: titleGrad,
+        align: "center",
+        baseline: "top",
+      });
+      ctx.restore();
+
+      // Ornamental gold divider with central diamond star
+      DrawHelpers.drawLine(ctx, cx - 128, 52, cx - 12, 52, "rgba(212, 168, 83, 0.45)", 1);
+      DrawHelpers.drawLine(ctx, cx + 12, 52, cx + 128, 52, "rgba(212, 168, 83, 0.45)", 1);
+      DrawHelpers.drawPolygon(
+        ctx,
+        [
+          [cx, 48],
+          [cx + 4.5, 52],
+          [cx, 56],
+          [cx - 4.5, 52],
+        ],
+        { fillStyle: COLORS.goldLight }
+      );
+
+      DrawHelpers.drawText(
+        ctx,
+        "NAUTICAL INCLINOMETER & BEARING CHART",
+        cx,
+        62,
+        {
+          font: "600 9.5px system-ui",
+          color: "rgba(212, 168, 83, 0.78)",
+          align: "center",
+          baseline: "top",
         }
       );
     }
