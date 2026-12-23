@@ -1529,35 +1529,67 @@
         return;
       }
 
-      // Voyage Complete modal buttons: BACK TO MAP & REPLAY [R]
+      // Completion / Final Victory modal buttons
       if (this.routeCompleted && click) {
-        const mw = 356;
-        const mh = 276;
-        const mx = (CONFIG.LOGICAL_WIDTH - mw) * 0.5;
-        const my = (CONFIG.LOGICAL_HEIGHT - mh) * 0.5 - 10;
-        const btnY = my + mh - 40;
-        const btnH = 26;
-        const mapBtnX = mx + 24;
-        const replayBtnX = mx + mw - 166;
-        const btnW = 142;
+        const isFinalVictory = this.currentLevelIndex === CONFIG.LEVELS.length - 1;
+        if (isFinalVictory) {
+          const mw = 408;
+          const mh = 312;
+          const mx = (CONFIG.LOGICAL_WIDTH - mw) * 0.5;
+          const my = (CONFIG.LOGICAL_HEIGHT - mh) * 0.5 - 6;
+          const btnY = my + mh - 42;
+          const btnH = 28;
+          const btnW = 172;
+          const mapBtnX = mx + 22;
+          const replayBtnX = mx + mw - 22 - btnW;
 
-        if (
-          click.x >= mapBtnX &&
-          click.x <= mapBtnX + btnW &&
-          click.y >= btnY &&
-          click.y <= btnY + btnH
-        ) {
-          this.openMap();
-          return;
-        }
-        if (
-          click.x >= replayBtnX &&
-          click.x <= replayBtnX + btnW &&
-          click.y >= btnY &&
-          click.y <= btnY + btnH
-        ) {
-          this.reset();
-          return;
+          if (
+            click.x >= mapBtnX &&
+            click.x <= mapBtnX + btnW &&
+            click.y >= btnY &&
+            click.y <= btnY + btnH
+          ) {
+            this.openMap();
+            return;
+          }
+          if (
+            click.x >= replayBtnX &&
+            click.x <= replayBtnX + btnW &&
+            click.y >= btnY &&
+            click.y <= btnY + btnH
+          ) {
+            this.reset();
+            return;
+          }
+        } else {
+          const mw = 356;
+          const mh = 276;
+          const mx = (CONFIG.LOGICAL_WIDTH - mw) * 0.5;
+          const my = (CONFIG.LOGICAL_HEIGHT - mh) * 0.5 - 10;
+          const btnY = my + mh - 40;
+          const btnH = 26;
+          const mapBtnX = mx + 24;
+          const replayBtnX = mx + mw - 166;
+          const btnW = 142;
+
+          if (
+            click.x >= mapBtnX &&
+            click.x <= mapBtnX + btnW &&
+            click.y >= btnY &&
+            click.y <= btnY + btnH
+          ) {
+            this.openMap();
+            return;
+          }
+          if (
+            click.x >= replayBtnX &&
+            click.x <= replayBtnX + btnW &&
+            click.y >= btnY &&
+            click.y <= btnY + btnH
+          ) {
+            this.reset();
+            return;
+          }
         }
       }
 
@@ -4144,7 +4176,11 @@
       } else if (state.screen === "GUIDE") {
         this._renderInstructionsOverlay(ctx, w, h);
       } else if (state.routeCompleted && state.finalStats) {
-        this._renderCompletionModal(ctx, state.finalStats, w, h);
+        if (state.currentLevelIndex === CONFIG.LEVELS.length - 1) {
+          this._renderFinalVictoryScreen(ctx, state, w, h);
+        } else {
+          this._renderCompletionModal(ctx, state.finalStats, w, h);
+        }
       }
 
       // Bottom control hint bar
@@ -4258,6 +4294,177 @@
         align: "center",
         baseline: "middle",
       });
+    }
+
+    _renderFinalVictoryScreen(ctx, state, width, height) {
+      const { COLORS } = CONFIG;
+      const stats = state.finalStats;
+      const t = state.elapsed;
+
+      ctx.save();
+
+      // Golden dawn ocean sky & water gradient
+      const dawnGrad = ctx.createLinearGradient(0, 0, 0, height);
+      dawnGrad.addColorStop(0, "#10203a");
+      dawnGrad.addColorStop(0.32, "#2a3c58");
+      dawnGrad.addColorStop(0.55, "#c2863c");
+      dawnGrad.addColorStop(0.68, "#f3c76b");
+      dawnGrad.addColorStop(1, "#0a1d36");
+      ctx.fillStyle = dawnGrad;
+      ctx.fillRect(0, 0, width, height);
+
+      // Sunburst dawn glow on horizon
+      const sunGrad = ctx.createRadialGradient(
+        width * 0.5,
+        height * 0.56,
+        12,
+        width * 0.5,
+        height * 0.56,
+        240
+      );
+      sunGrad.addColorStop(0, "rgba(255, 244, 196, 0.85)");
+      sunGrad.addColorStop(0.4, "rgba(250, 210, 118, 0.36)");
+      sunGrad.addColorStop(1, "rgba(250, 210, 118, 0)");
+      ctx.fillStyle = sunGrad;
+      ctx.fillRect(0, 0, width, height);
+
+      // Cleared clouds parting left and right
+      const drift = Math.min(110, 30 + Math.sin(t * 0.45) * 10);
+      ctx.fillStyle = "rgba(218, 228, 242, 0.16)";
+      for (const side of [-1, 1]) {
+        const cx = width * 0.5 + side * (220 + drift);
+        const cy = 115;
+        DrawHelpers.drawCircle(ctx, cx, cy, 46, { fillStyle: "rgba(232, 238, 248, 0.14)" });
+        DrawHelpers.drawCircle(ctx, cx + side * 42, cy + 8, 34, { fillStyle: "rgba(232, 238, 248, 0.12)" });
+        DrawHelpers.drawCircle(ctx, cx - side * 38, cy + 12, 30, { fillStyle: "rgba(232, 238, 248, 0.10)" });
+      }
+
+      // Golden dawn ocean shimmer lines
+      for (let row = 0; row < 6; row++) {
+        const ry = height * 0.62 + row * 34;
+        const waveShift = Math.sin(t * 1.3 + row) * 16;
+        DrawHelpers.drawLine(
+          ctx,
+          width * 0.5 - (95 - row * 10) + waveShift,
+          ry,
+          width * 0.5 + (95 - row * 10) + waveShift,
+          ry,
+          `rgba(255, 232, 160, ${(0.34 - row * 0.04).toFixed(2)})`,
+          2
+        );
+      }
+
+      // Golden route overlay across the dawn sea
+      if (state.route && state.route.samples.length > 1) {
+        ctx.save();
+        ctx.shadowColor = "rgba(250, 229, 165, 0.65)";
+        ctx.shadowBlur = 12;
+        ctx.beginPath();
+        ctx.moveTo(state.route.samples[0].x, state.route.samples[0].y);
+        for (let i = 1; i < state.route.samples.length; i++) {
+          ctx.lineTo(state.route.samples[i].x, state.route.samples[i].y);
+        }
+        ctx.strokeStyle = "rgba(250, 229, 165, 0.72)";
+        ctx.lineWidth = 4;
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Victory card
+      const mw = 408;
+      const mh = 312;
+      const mx = (width - mw) * 0.5;
+      const my = (height - mh) * 0.5 - 6;
+
+      ctx.save();
+      ctx.shadowColor = "rgba(0, 0, 0, 0.85)";
+      ctx.shadowBlur = 28;
+      DrawHelpers.drawRoundedRect(ctx, mx, my, mw, mh, 14, {
+        fillStyle: "rgba(6, 16, 32, 0.92)",
+        strokeStyle: COLORS.goldLight,
+        lineWidth: 2.2,
+      });
+      ctx.restore();
+
+      DrawHelpers.drawText(ctx, "TEMPEST CONQUERED", width * 0.5, my + 24, {
+        font: "700 22px 'Palatino Linotype', 'Book Antiqua', Palatino, Georgia, serif",
+        color: COLORS.goldLight,
+        align: "center",
+      });
+      DrawHelpers.drawText(ctx, "THE FINAL VOYAGE IS COMPLETE", width * 0.5, my + 52, {
+        font: "700 10.5px ui-monospace, SFMono-Regular, Menlo, monospace",
+        color: COLORS.seafoam,
+        align: "center",
+      });
+
+      // Star rating
+      const starY = my + 82;
+      for (let i = 0; i < 3; i++) {
+        const sx = width * 0.5 + (i - 1) * 38;
+        const earned = i < stats.stars;
+        DrawHelpers.drawText(ctx, "★", sx, starY, {
+          font: "700 26px system-ui",
+          color: earned ? COLORS.goldLight : "rgba(127, 151, 184, 0.24)",
+          align: "center",
+          baseline: "middle",
+        });
+      }
+
+      // Final statistics
+      const rows = [
+        ["FINAL SCORE", `${stats.score}`, COLORS.goldLight],
+        ["VOYAGE TIME", MathUtils.formatTime(stats.time), COLORS.textPrimary],
+        ["AVG STABILITY", `${stats.avgStability} / 100`, COLORS.seafoam],
+        ["MAX COMBO", `x${stats.maxCombo}`, COLORS.seafoam],
+        ["MISTAKES", `${stats.mistakes}`, stats.mistakes === 0 ? COLORS.seafoam : "#ff7878"],
+        ["ROUTE BONUS", `+${stats.completionBonus}`, COLORS.target],
+      ];
+
+      rows.forEach(([label, value, valColor], idx) => {
+        const ry = my + 112 + idx * 24;
+        DrawHelpers.drawText(ctx, label, mx + 32, ry, {
+          font: "600 11.5px ui-monospace, SFMono-Regular, Menlo, monospace",
+          color: COLORS.textMuted,
+        });
+        DrawHelpers.drawText(ctx, value, mx + mw - 32, ry, {
+          font: "700 12px ui-monospace, SFMono-Regular, Menlo, monospace",
+          color: valColor,
+          align: "right",
+        });
+      });
+
+      // Action buttons: WORLD MAP [M] & REPLAY FINAL CHART [R]
+      const btnY = my + mh - 42;
+      const btnH = 28;
+      const btnW = 172;
+      const mapBtnX = mx + 22;
+      const replayBtnX = mx + mw - 22 - btnW;
+
+      DrawHelpers.drawRoundedRect(ctx, mapBtnX, btnY, btnW, btnH, 5, {
+        fillStyle: "rgba(212, 168, 83, 0.16)",
+        strokeStyle: COLORS.goldLight,
+        lineWidth: 1.3,
+      });
+      DrawHelpers.drawText(ctx, "WORLD MAP [M]", mapBtnX + btnW * 0.5, btnY + btnH * 0.5 + 0.5, {
+        font: "700 10px ui-monospace, SFMono-Regular, Menlo, monospace",
+        color: COLORS.goldLight,
+        align: "center",
+        baseline: "middle",
+      });
+
+      DrawHelpers.drawRoundedRect(ctx, replayBtnX, btnY, btnW, btnH, 5, {
+        fillStyle: "rgba(79, 209, 197, 0.16)",
+        strokeStyle: COLORS.seafoam,
+        lineWidth: 1.3,
+      });
+      DrawHelpers.drawText(ctx, "REPLAY FINAL CHART", replayBtnX + btnW * 0.5, btnY + btnH * 0.5 + 0.5, {
+        font: "700 10px ui-monospace, SFMono-Regular, Menlo, monospace",
+        color: COLORS.seafoam,
+        align: "center",
+        baseline: "middle",
+      });
+
+      ctx.restore();
     }
 
     static getLevelCardRects(width) {
