@@ -61,6 +61,8 @@
       cy: 472,
       radius: 88,
       maxAngleDeg: 60,
+      cautionThresholdDeg: 18,
+      criticalThresholdDeg: 36,
     },
   });
 
@@ -694,10 +696,40 @@
       this.headingVelocity = 0;
       this.targetBearingDeg = 42;
       this.heelDeg = 0;
+      this.targetHeelDeg = 0;
       this.heelTrimDeg = 0;
       this.heelVelocity = 0;
+      this.inclineStatus = this.computeInclineStatus(0);
       this.seaState = 1.0;
       this.motes = this._createMotes(CONFIG.MOTE_COUNT);
+    }
+
+    computeInclineStatus(heelDeg) {
+      const absDeg = Math.abs(heelDeg);
+      const { cautionThresholdDeg, criticalThresholdDeg } = CONFIG.INCLINOMETER;
+
+      if (absDeg < cautionThresholdDeg) {
+        return {
+          label: "STABLE",
+          color: "#38e8b0",
+          glow: "rgba(56, 232, 176, 0.32)",
+          level: 0,
+        };
+      }
+      if (absDeg < criticalThresholdDeg) {
+        return {
+          label: "CAUTION",
+          color: "#f5b041",
+          glow: "rgba(245, 176, 65, 0.36)",
+          level: 1,
+        };
+      }
+      return {
+        label: "CRITICAL",
+        color: "#ff5c5c",
+        glow: "rgba(255, 92, 92, 0.44)",
+        level: 2,
+      };
     }
 
     _createMotes(count) {
@@ -769,9 +801,9 @@
       if (input.isDown("ArrowDown", "KeyS")) trimInput -= 1;
 
       this.heelTrimDeg = MathUtils.clamp(
-        this.heelTrimDeg + trimInput * 28 * dt,
-        -25,
-        25
+        this.heelTrimDeg + trimInput * 34 * dt,
+        -50,
+        50
       );
 
       // Reset with R
@@ -784,22 +816,24 @@
       const swell =
         Math.sin(this.elapsed * 1.45) * 4.5 +
         Math.sin(this.elapsed * 0.62 + 1.1) * 2.5;
-      const rudderHeel = MathUtils.clamp(this.headingVelocity * 0.12, -18, 18);
-      const targetHeel = MathUtils.clamp(
+      const rudderHeel = MathUtils.clamp(this.headingVelocity * 0.14, -22, 22);
+      this.targetHeelDeg = MathUtils.clamp(
         swell * this.seaState + rudderHeel + this.heelTrimDeg,
         -CONFIG.INCLINOMETER.maxAngleDeg,
         CONFIG.INCLINOMETER.maxAngleDeg
       );
 
-      // Spring-damper response for the inclinometer needle
-      const springForce = (targetHeel - this.heelDeg) * 14.0;
+      // Critically-damped spring-damper response for smooth needle motion
+      const springForce = (this.targetHeelDeg - this.heelDeg) * 18.0;
       this.heelVelocity += springForce * dt;
-      this.heelVelocity *= Math.exp(-5.0 * dt);
+      this.heelVelocity *= Math.exp(-7.2 * dt);
       this.heelDeg = MathUtils.clamp(
         this.heelDeg + this.heelVelocity * dt,
         -CONFIG.INCLINOMETER.maxAngleDeg,
         CONFIG.INCLINOMETER.maxAngleDeg
       );
+
+      this.inclineStatus = this.computeInclineStatus(this.heelDeg);
     }
   }
 
@@ -1727,7 +1761,8 @@
 
       this._renderInclinometerBezel(ctx);
       this._renderInclinometerScale(ctx);
-      this._renderInclinometerNeedle(ctx, state.heelDeg);
+      this._renderInclinometerNeedle(ctx, state.heelDeg, state.inclineStatus);
+      this._renderInclinometerStatus(ctx, state.inclineStatus, state.elapsed);
 
       ctx.restore();
     }
@@ -1785,30 +1820,51 @@
     }
 
     _renderInclinometerScale(ctx) {
-      const { radius, maxAngleDeg } = CONFIG.INCLINOMETER;
+      const {
+        radius,
+        maxAngleDeg,
+        cautionThresholdDeg,
+        criticalThresholdDeg,
+      } = CONFIG.INCLINOMETER;
       const { COLORS } = CONFIG;
       const startAngle = MathUtils.degToRad(90 - maxAngleDeg);
       const endAngle = MathUtils.degToRad(90 + maxAngleDeg);
 
-      // Subtle warning arcs for high heel (45° to 60° port & starboard)
+      // Color-coded status zone arcs: STABLE (<18°), CAUTION (18°-36°), CRITICAL (>=36°)
       DrawHelpers.drawArc(
         ctx,
         0,
         0,
         radius - 2,
-        MathUtils.degToRad(90 - maxAngleDeg),
-        MathUtils.degToRad(90 - 45),
-        { strokeStyle: "rgba(232, 90, 90, 0.45)", lineWidth: 2.5 }
+        MathUtils.degToRad(90 - cautionThresholdDeg),
+        MathUtils.degToRad(90 + cautionThresholdDeg),
+        { strokeStyle: "rgba(56, 232, 176, 0.36)", lineWidth: 2.5 }
       );
-      DrawHelpers.drawArc(
-        ctx,
-        0,
-        0,
-        radius - 2,
-        MathUtils.degToRad(90 + 45),
-        MathUtils.degToRad(90 + maxAngleDeg),
-        { strokeStyle: "rgba(232, 90, 90, 0.45)", lineWidth: 2.5 }
-      );
+      for (const sign of [-1, 1]) {
+        const a1 = MathUtils.degToRad(90 + sign * cautionThresholdDeg);
+        const a2 = MathUtils.degToRad(90 + sign * criticalThresholdDeg);
+        DrawHelpers.drawArc(
+          ctx,
+          0,
+          0,
+          radius - 2,
+          Math.min(a1, a2),
+          Math.max(a1, a2),
+          { strokeStyle: "rgba(245, 176, 65, 0.42)", lineWidth: 2.5 }
+        );
+
+        const c1 = MathUtils.degToRad(90 + sign * criticalThresholdDeg);
+        const c2 = MathUtils.degToRad(90 + sign * maxAngleDeg);
+        DrawHelpers.drawArc(
+          ctx,
+          0,
+          0,
+          radius - 2,
+          Math.min(c1, c2),
+          Math.max(c1, c2),
+          { strokeStyle: "rgba(255, 92, 92, 0.50)", lineWidth: 2.5 }
+        );
+      }
 
       // Main scale arc (-60° to +60°)
       DrawHelpers.drawArc(ctx, 0, 0, radius, startAngle, endAngle, {
@@ -1819,22 +1875,26 @@
       // Scale ticks (-60° to +60° every 5°)
       for (let deg = -maxAngleDeg; deg <= maxAngleDeg; deg += 5) {
         const rad = MathUtils.degToRad(90 - deg);
+        const absDeg = Math.abs(deg);
         const isMajor = deg % 15 === 0;
         const isLabelled = deg % 30 === 0;
         const r1 = radius - (isMajor ? 12 : 7);
+
+        let tickColor = isMajor ? COLORS.tickMajor : COLORS.tickMinor;
+        if (deg === 0) {
+          tickColor = "#38e8b0";
+        } else if (absDeg >= criticalThresholdDeg) {
+          tickColor = "#ff5c5c";
+        } else if (absDeg >= cautionThresholdDeg && isMajor) {
+          tickColor = "#f5b041";
+        }
 
         DrawHelpers.drawRadialTick(
           ctx,
           r1,
           radius,
           rad,
-          deg === 0
-            ? COLORS.seafoam
-            : Math.abs(deg) >= 45
-              ? COLORS.buoyRed
-              : isMajor
-                ? COLORS.tickMajor
-                : COLORS.tickMinor,
+          tickColor,
           isMajor ? 1.8 : 1
         );
 
@@ -1871,7 +1931,7 @@
       });
     }
 
-    _renderInclinometerNeedle(ctx, heelDeg) {
+    _renderInclinometerNeedle(ctx, heelDeg, status) {
       const { radius } = CONFIG.INCLINOMETER;
       const { COLORS } = CONFIG;
 
@@ -1901,20 +1961,58 @@
         { fillStyle: COLORS.goldLight, strokeStyle: COLORS.goldDark, lineWidth: 0.8 }
       );
 
-      // Seafoam indicator tip
-      DrawHelpers.drawCircle(ctx, 0, radius - 15, 3, {
-        fillStyle: COLORS.seafoam,
+      // Status-colored indicator tip
+      DrawHelpers.drawCircle(ctx, 0, radius - 15, 3.2, {
+        fillStyle: status.color,
       });
 
       ctx.restore();
 
-      // Layered gold pivot cap
+      // Layered gold pivot cap with status ring
+      DrawHelpers.drawCircle(ctx, 0, 0, 9.5, {
+        fillStyle: status.glow,
+      });
       DrawHelpers.drawCircle(ctx, 0, 0, 7.5, {
         fillStyle: COLORS.goldMid,
-        strokeStyle: COLORS.goldLight,
-        lineWidth: 1.2,
+        strokeStyle: status.color,
+        lineWidth: 1.4,
       });
       DrawHelpers.drawCircle(ctx, 0, 0, 3, { fillStyle: COLORS.bgTop });
+    }
+
+    _renderInclinometerStatus(ctx, status, elapsed) {
+      const pulse =
+        status.level === 2 ? 0.55 + 0.45 * Math.sin(elapsed * 7.5) : 1.0;
+
+      ctx.save();
+      ctx.globalAlpha = pulse;
+
+      // Compact status badge centered inside the lower dial
+      const badgeW = 68;
+      const badgeH = 16;
+      const bx = -badgeW * 0.5;
+      const by = 24;
+
+      DrawHelpers.drawRoundedRect(ctx, bx, by, badgeW, badgeH, 4, {
+        fillStyle: "rgba(5, 13, 26, 0.88)",
+        strokeStyle: status.color,
+        lineWidth: 1.1,
+      });
+
+      // Status LED dot
+      DrawHelpers.drawCircle(ctx, bx + 9, by + badgeH * 0.5, 2.5, {
+        fillStyle: status.color,
+      });
+
+      // Status label
+      DrawHelpers.drawText(ctx, status.label, bx + 16, by + badgeH * 0.5 + 0.5, {
+        font: "700 8.5px ui-monospace, SFMono-Regular, Menlo, monospace",
+        color: status.color,
+        align: "left",
+        baseline: "middle",
+      });
+
+      ctx.restore();
     }
 
     _renderHUD(ctx, state) {
@@ -1939,13 +2037,14 @@
         { font: monoFont, color: COLORS.target }
       );
 
-      // Top-right inclinometer telemetry
+      // Top-right inclinometer telemetry & status indicator
       const side =
         Math.abs(state.heelDeg) < 0.2
           ? "LVL"
           : state.heelDeg < 0
             ? "PORT"
             : "STBD";
+      const status = state.inclineStatus;
       DrawHelpers.drawText(
         ctx,
         `INC  ${Math.abs(state.heelDeg).toFixed(1)}° ${side}`,
@@ -1953,6 +2052,21 @@
         24,
         { font: monoFont, color: COLORS.brass, align: "right" }
       );
+
+      DrawHelpers.drawRoundedRect(ctx, w - 98, 43, 74, 17, 4, {
+        fillStyle: "rgba(5, 13, 26, 0.85)",
+        strokeStyle: status.color,
+        lineWidth: 1,
+      });
+      DrawHelpers.drawCircle(ctx, w - 88, 51.5, 2.5, {
+        fillStyle: status.color,
+      });
+      DrawHelpers.drawText(ctx, status.label, w - 31, 52, {
+        font: "700 9px ui-monospace, SFMono-Regular, Menlo, monospace",
+        color: status.color,
+        align: "right",
+        baseline: "middle",
+      });
 
       // Bottom control hint bar
       DrawHelpers.drawText(
