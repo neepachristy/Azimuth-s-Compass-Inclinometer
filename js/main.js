@@ -348,6 +348,91 @@
   }
 
   /**
+   * Reusable 2D canvas drawing primitives for nautical instruments and HUD.
+   */
+  const DrawHelpers = {
+    drawLine(ctx, x1, y1, x2, y2, color, lineWidth = 1) {
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.lineWidth = lineWidth;
+      ctx.strokeStyle = color;
+      ctx.stroke();
+    },
+
+    drawCircle(ctx, x, y, radius, { fillStyle, strokeStyle, lineWidth = 1 } = {}) {
+      ctx.beginPath();
+      ctx.arc(x, y, radius, 0, Math.PI * 2);
+      if (fillStyle) {
+        ctx.fillStyle = fillStyle;
+        ctx.fill();
+      }
+      if (strokeStyle) {
+        ctx.lineWidth = lineWidth;
+        ctx.strokeStyle = strokeStyle;
+        ctx.stroke();
+      }
+    },
+
+    drawArc(ctx, x, y, radius, startAngle, endAngle, { strokeStyle, lineWidth = 1 } = {}) {
+      ctx.beginPath();
+      ctx.arc(x, y, radius, startAngle, endAngle);
+      if (strokeStyle) {
+        ctx.lineWidth = lineWidth;
+        ctx.strokeStyle = strokeStyle;
+        ctx.stroke();
+      }
+    },
+
+    drawRadialTick(ctx, radiusInner, radiusOuter, angleRad, color, lineWidth = 1) {
+      const cos = Math.cos(angleRad);
+      const sin = Math.sin(angleRad);
+      this.drawLine(
+        ctx,
+        cos * radiusInner,
+        sin * radiusInner,
+        cos * radiusOuter,
+        sin * radiusOuter,
+        color,
+        lineWidth
+      );
+    },
+
+    drawPolygon(ctx, points, { fillStyle, strokeStyle, lineWidth = 1 } = {}) {
+      if (!points.length) return;
+      ctx.beginPath();
+      ctx.moveTo(points[0][0], points[0][1]);
+      for (let i = 1; i < points.length; i++) {
+        ctx.lineTo(points[i][0], points[i][1]);
+      }
+      ctx.closePath();
+      if (fillStyle) {
+        ctx.fillStyle = fillStyle;
+        ctx.fill();
+      }
+      if (strokeStyle) {
+        ctx.lineWidth = lineWidth;
+        ctx.strokeStyle = strokeStyle;
+        ctx.stroke();
+      }
+    },
+
+    drawText(
+      ctx,
+      text,
+      x,
+      y,
+      { font = "12px system-ui", color = "#ffffff", align = "left", baseline = "top" } = {}
+    ) {
+      ctx.font = font;
+      ctx.fillStyle = color;
+      ctx.textAlign = align;
+      ctx.textBaseline = baseline;
+      ctx.fillText(text, x, y);
+    },
+  };
+
+  /**
    * Renders the 800x600 nautical chart, azimuth compass, inclinometer, and HUD.
    */
   class Renderer {
@@ -364,20 +449,22 @@
       const ctx = this.ctx;
       ctx.save();
 
-      // Clear physical backing buffer and apply logical 800x600 transform
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
-      ctx.setTransform(this.viewport.scaleX, 0, 0, this.viewport.scaleY, 0, 0);
-
-      this._drawBackground(ctx, state);
-      this._drawAzimuthCompass(ctx, state);
-      this._drawInclinometer(ctx, state);
-      this._drawHUD(ctx, state);
+      this._beginFrame(ctx);
+      this._renderBackground(ctx, state);
+      this._renderAzimuthCompass(ctx, state);
+      this._renderInclinometer(ctx, state);
+      this._renderHUD(ctx, state);
 
       ctx.restore();
     }
 
-    _drawBackground(ctx, state) {
+    _beginFrame(ctx) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+      ctx.setTransform(this.viewport.scaleX, 0, 0, this.viewport.scaleY, 0, 0);
+    }
+
+    _renderBackground(ctx, state) {
       const { LOGICAL_WIDTH: w, LOGICAL_HEIGHT: h, COLORS } = CONFIG;
 
       const grad = ctx.createLinearGradient(0, 0, 0, h);
@@ -386,31 +473,36 @@
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, w, h);
 
-      // Subtle nautical chart grid
-      ctx.strokeStyle = COLORS.gridLine;
-      ctx.lineWidth = 1;
+      this._renderChartGrid(ctx, w, h, COLORS.gridLine);
+      this._renderWaveSwells(ctx, w, state.elapsed);
+    }
+
+    _renderChartGrid(ctx, width, height, color) {
       const step = 40;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1;
       ctx.beginPath();
-      for (let x = step; x < w; x += step) {
+      for (let x = step; x < width; x += step) {
         ctx.moveTo(x, 0);
-        ctx.lineTo(x, h);
+        ctx.lineTo(x, height);
       }
-      for (let y = step; y < h; y += step) {
+      for (let y = step; y < height; y += step) {
         ctx.moveTo(0, y);
-        ctx.lineTo(w, y);
+        ctx.lineTo(width, y);
       }
       ctx.stroke();
+    }
 
-      // Subtle animated horizon swell lines
+    _renderWaveSwells(ctx, width, elapsed) {
       ctx.strokeStyle = "rgba(79, 209, 197, 0.06)";
       ctx.lineWidth = 1.5;
       for (let row = 0; row < 3; row++) {
         const baseY = 120 + row * 190;
         ctx.beginPath();
-        for (let x = 0; x <= w; x += 20) {
+        for (let x = 0; x <= width; x += 20) {
           const y =
             baseY +
-            Math.sin(x * 0.014 + state.elapsed * (0.7 + row * 0.15) + row) * 8;
+            Math.sin(x * 0.014 + elapsed * (0.7 + row * 0.15) + row) * 8;
           if (x === 0) ctx.moveTo(x, y);
           else ctx.lineTo(x, y);
         }
@@ -418,30 +510,41 @@
       }
     }
 
-    _drawAzimuthCompass(ctx, state) {
-      const { cx, cy, outerRadius, innerRadius } = CONFIG.COMPASS;
-      const { COLORS } = CONFIG;
+    _renderAzimuthCompass(ctx, state) {
+      const { cx, cy } = CONFIG.COMPASS;
 
       ctx.save();
       ctx.translate(cx, cy);
 
-      // Outer instrument bezel
-      ctx.beginPath();
-      ctx.arc(0, 0, outerRadius, 0, Math.PI * 2);
-      ctx.fillStyle = COLORS.compassFill;
-      ctx.fill();
-      ctx.lineWidth = 2.5;
-      ctx.strokeStyle = COLORS.compassRing;
-      ctx.stroke();
+      this._renderCompassBezel(ctx);
+      this._renderCompassTicks(ctx);
+      this._renderCompassCardinals(ctx);
+      this._renderTargetBearingBug(ctx, state.targetBearingDeg);
+      this._renderAzimuthNeedle(ctx, state.headingDeg);
 
-      // Inner decorative brass ring
-      ctx.beginPath();
-      ctx.arc(0, 0, innerRadius, 0, Math.PI * 2);
-      ctx.lineWidth = 1;
-      ctx.strokeStyle = "rgba(212, 168, 83, 0.35)";
-      ctx.stroke();
+      ctx.restore();
+    }
 
-      // Degree ticks (every 5 deg, major every 30 deg)
+    _renderCompassBezel(ctx) {
+      const { outerRadius, innerRadius } = CONFIG.COMPASS;
+      const { COLORS } = CONFIG;
+
+      DrawHelpers.drawCircle(ctx, 0, 0, outerRadius, {
+        fillStyle: COLORS.compassFill,
+        strokeStyle: COLORS.compassRing,
+        lineWidth: 2.5,
+      });
+
+      DrawHelpers.drawCircle(ctx, 0, 0, innerRadius, {
+        strokeStyle: "rgba(212, 168, 83, 0.35)",
+        lineWidth: 1,
+      });
+    }
+
+    _renderCompassTicks(ctx) {
+      const { outerRadius } = CONFIG.COMPASS;
+      const { COLORS } = CONFIG;
+
       for (let deg = 0; deg < 360; deg += 5) {
         const rad = MathUtils.degToRad(deg - 90);
         const isMajor = deg % 30 === 0;
@@ -453,15 +556,20 @@
             ? outerRadius - 14
             : outerRadius - 10;
 
-        ctx.beginPath();
-        ctx.moveTo(Math.cos(rad) * rInner, Math.sin(rad) * rInner);
-        ctx.lineTo(Math.cos(rad) * rOuter, Math.sin(rad) * rOuter);
-        ctx.lineWidth = isMajor ? 2 : 1;
-        ctx.strokeStyle = isMajor ? COLORS.tickMajor : COLORS.tickMinor;
-        ctx.stroke();
+        DrawHelpers.drawRadialTick(
+          ctx,
+          rInner,
+          rOuter,
+          rad,
+          isMajor ? COLORS.tickMajor : COLORS.tickMinor,
+          isMajor ? 2 : 1
+        );
       }
+    }
 
-      // Cardinal & intercardinal labels
+    _renderCompassCardinals(ctx) {
+      const { innerRadius } = CONFIG.COMPASS;
+      const { COLORS } = CONFIG;
       const cardinals = [
         { label: "N", deg: 0, color: COLORS.needleNorth },
         { label: "NE", deg: 45, color: COLORS.textMuted },
@@ -473,195 +581,263 @@
         { label: "NW", deg: 315, color: COLORS.textMuted },
       ];
 
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
+      const rLabel = innerRadius - 16;
       for (const c of cardinals) {
         const rad = MathUtils.degToRad(c.deg - 90);
-        const rLabel = innerRadius - 16;
-        ctx.font =
-          c.label.length === 1 ? "700 15px system-ui" : "600 11px system-ui";
-        ctx.fillStyle = c.color;
-        ctx.fillText(c.label, Math.cos(rad) * rLabel, Math.sin(rad) * rLabel);
+        DrawHelpers.drawText(
+          ctx,
+          c.label,
+          Math.cos(rad) * rLabel,
+          Math.sin(rad) * rLabel,
+          {
+            font:
+              c.label.length === 1 ? "700 15px system-ui" : "600 11px system-ui",
+            color: c.color,
+            align: "center",
+            baseline: "middle",
+          }
+        );
       }
+    }
 
-      // Target bearing bug on outer ring
-      const targetRad = MathUtils.degToRad(state.targetBearingDeg - 90);
+    _renderTargetBearingBug(ctx, targetBearingDeg) {
+      const { outerRadius } = CONFIG.COMPASS;
+      const targetRad = MathUtils.degToRad(targetBearingDeg - 90);
       const bx = Math.cos(targetRad) * (outerRadius + 4);
       const by = Math.sin(targetRad) * (outerRadius + 4);
+
       ctx.save();
       ctx.translate(bx, by);
       ctx.rotate(targetRad + Math.PI / 2);
-      ctx.beginPath();
-      ctx.moveTo(0, 6);
-      ctx.lineTo(-6, -5);
-      ctx.lineTo(6, -5);
-      ctx.closePath();
-      ctx.fillStyle = COLORS.target;
-      ctx.fill();
-      ctx.restore();
-
-      // Azimuth Needle
-      ctx.save();
-      ctx.rotate(MathUtils.degToRad(state.headingDeg));
-
-      // North-pointing tip
-      ctx.beginPath();
-      ctx.moveTo(0, -innerRadius + 24);
-      ctx.lineTo(9, 0);
-      ctx.lineTo(-9, 0);
-      ctx.closePath();
-      ctx.fillStyle = COLORS.needleNorth;
-      ctx.fill();
-
-      // South-pointing tail
-      ctx.beginPath();
-      ctx.moveTo(0, innerRadius - 30);
-      ctx.lineTo(7, 0);
-      ctx.lineTo(-7, 0);
-      ctx.closePath();
-      ctx.fillStyle = COLORS.needleSouth;
-      ctx.fill();
-
-      // Center pivot cap
-      ctx.beginPath();
-      ctx.arc(0, 0, 10, 0, Math.PI * 2);
-      ctx.fillStyle = COLORS.brass;
-      ctx.fill();
-      ctx.beginPath();
-      ctx.arc(0, 0, 4, 0, Math.PI * 2);
-      ctx.fillStyle = COLORS.bgTop;
-      ctx.fill();
-
-      ctx.restore();
+      DrawHelpers.drawPolygon(
+        ctx,
+        [
+          [0, 6],
+          [-6, -5],
+          [6, -5],
+        ],
+        { fillStyle: CONFIG.COLORS.target }
+      );
       ctx.restore();
     }
 
-    _drawInclinometer(ctx, state) {
-      const { cx, cy, radius, maxAngleDeg } = CONFIG.INCLINOMETER;
+    _renderAzimuthNeedle(ctx, headingDeg) {
+      const { innerRadius } = CONFIG.COMPASS;
       const { COLORS } = CONFIG;
+
+      ctx.save();
+      ctx.rotate(MathUtils.degToRad(headingDeg));
+
+      // North-pointing tip
+      DrawHelpers.drawPolygon(
+        ctx,
+        [
+          [0, -innerRadius + 24],
+          [9, 0],
+          [-9, 0],
+        ],
+        { fillStyle: COLORS.needleNorth }
+      );
+
+      // South-pointing tail
+      DrawHelpers.drawPolygon(
+        ctx,
+        [
+          [0, innerRadius - 30],
+          [7, 0],
+          [-7, 0],
+        ],
+        { fillStyle: COLORS.needleSouth }
+      );
+
+      // Center pivot cap
+      DrawHelpers.drawCircle(ctx, 0, 0, 10, { fillStyle: COLORS.brass });
+      DrawHelpers.drawCircle(ctx, 0, 0, 4, { fillStyle: COLORS.bgTop });
+
+      ctx.restore();
+    }
+
+    _renderInclinometer(ctx, state) {
+      const { cx, cy } = CONFIG.INCLINOMETER;
 
       ctx.save();
       ctx.translate(cx, cy);
 
-      // Arc background
-      const startAngle = MathUtils.degToRad(90 - maxAngleDeg - 12);
-      const endAngle = MathUtils.degToRad(90 + maxAngleDeg + 12);
-
-      ctx.beginPath();
-      ctx.arc(0, 0, radius, startAngle, endAngle);
-      ctx.lineWidth = 2;
-      ctx.strokeStyle = COLORS.compassRing;
-      ctx.stroke();
-
-      // Inclinometer scale ticks (-45 to +45)
-      for (let deg = -maxAngleDeg; deg <= maxAngleDeg; deg += 5) {
-        const rad = MathUtils.degToRad(90 - deg);
-        const isMajor = deg % 15 === 0;
-        const r1 = radius - (isMajor ? 14 : 8);
-        const r2 = radius;
-
-        ctx.beginPath();
-        ctx.moveTo(Math.cos(rad) * r1, Math.sin(rad) * r1);
-        ctx.lineTo(Math.cos(rad) * r2, Math.sin(rad) * r2);
-        ctx.lineWidth = isMajor ? 2 : 1;
-        ctx.strokeStyle =
-          deg === 0
-            ? COLORS.seafoam
-            : isMajor
-              ? COLORS.tickMajor
-              : COLORS.tickMinor;
-        ctx.stroke();
-      }
-
-      // Port / Starboard labels
-      ctx.font = "600 11px system-ui";
-      ctx.fillStyle = COLORS.textMuted;
-      ctx.textAlign = "right";
-      ctx.fillText("PORT", -radius + 10, 34);
-      ctx.textAlign = "left";
-      ctx.fillText("STBD", radius - 10, 34);
-
-      // Pendulum / Heel Needle
-      ctx.save();
-      ctx.rotate(MathUtils.degToRad(-state.heelDeg));
-      ctx.beginPath();
-      ctx.moveTo(0, 0);
-      ctx.lineTo(0, radius - 16);
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = COLORS.brass;
-      ctx.stroke();
-
-      ctx.beginPath();
-      ctx.arc(0, radius - 16, 4.5, 0, Math.PI * 2);
-      ctx.fillStyle = COLORS.seafoam;
-      ctx.fill();
-      ctx.restore();
-
-      // Pivot
-      ctx.beginPath();
-      ctx.arc(0, 0, 5, 0, Math.PI * 2);
-      ctx.fillStyle = COLORS.brass;
-      ctx.fill();
+      this._renderInclinometerScale(ctx);
+      this._renderInclinometerNeedle(ctx, state.heelDeg);
 
       ctx.restore();
     }
 
-    _drawHUD(ctx, state) {
+    _renderInclinometerScale(ctx) {
+      const { radius, maxAngleDeg } = CONFIG.INCLINOMETER;
+      const { COLORS } = CONFIG;
+      const startAngle = MathUtils.degToRad(90 - maxAngleDeg - 12);
+      const endAngle = MathUtils.degToRad(90 + maxAngleDeg + 12);
+
+      DrawHelpers.drawArc(ctx, 0, 0, radius, startAngle, endAngle, {
+        strokeStyle: COLORS.compassRing,
+        lineWidth: 2,
+      });
+
+      for (let deg = -maxAngleDeg; deg <= maxAngleDeg; deg += 5) {
+        const rad = MathUtils.degToRad(90 - deg);
+        const isMajor = deg % 15 === 0;
+        const r1 = radius - (isMajor ? 14 : 8);
+
+        DrawHelpers.drawRadialTick(
+          ctx,
+          r1,
+          radius,
+          rad,
+          deg === 0
+            ? COLORS.seafoam
+            : isMajor
+              ? COLORS.tickMajor
+              : COLORS.tickMinor,
+          isMajor ? 2 : 1
+        );
+      }
+
+      DrawHelpers.drawText(ctx, "PORT", -radius + 10, 34, {
+        font: "600 11px system-ui",
+        color: COLORS.textMuted,
+        align: "right",
+        baseline: "middle",
+      });
+      DrawHelpers.drawText(ctx, "STBD", radius - 10, 34, {
+        font: "600 11px system-ui",
+        color: COLORS.textMuted,
+        align: "left",
+        baseline: "middle",
+      });
+    }
+
+    _renderInclinometerNeedle(ctx, heelDeg) {
+      const { radius } = CONFIG.INCLINOMETER;
+      const { COLORS } = CONFIG;
+
+      ctx.save();
+      ctx.rotate(MathUtils.degToRad(-heelDeg));
+      DrawHelpers.drawLine(ctx, 0, 0, 0, radius - 16, COLORS.brass, 3);
+      DrawHelpers.drawCircle(ctx, 0, radius - 16, 4.5, {
+        fillStyle: COLORS.seafoam,
+      });
+      ctx.restore();
+
+      DrawHelpers.drawCircle(ctx, 0, 0, 5, { fillStyle: COLORS.brass });
+    }
+
+    _renderHUD(ctx, state) {
       const { LOGICAL_WIDTH: w, LOGICAL_HEIGHT: h, COLORS } = CONFIG;
+      const monoFont = "600 13px ui-monospace, SFMono-Regular, Menlo, monospace";
 
-      // Top-left title & telemetry
-      ctx.textAlign = "left";
-      ctx.textBaseline = "top";
-      ctx.font = "700 14px system-ui";
-      ctx.fillStyle = COLORS.seafoam;
-      ctx.fillText("AZIMUTH NEEDLE // INCLINOMETER", 24, 20);
-
-      ctx.font = "600 13px ui-monospace, SFMono-Regular, Menlo, monospace";
-      ctx.fillStyle = COLORS.textPrimary;
-      ctx.fillText(
+      DrawHelpers.drawText(ctx, "AZIMUTH NEEDLE // INCLINOMETER", 24, 20, {
+        font: "700 14px system-ui",
+        color: COLORS.seafoam,
+      });
+      DrawHelpers.drawText(
+        ctx,
         `HDG  ${MathUtils.formatDeg(state.headingDeg, 1).padStart(6, " ")}`,
         24,
-        44
+        44,
+        { font: monoFont, color: COLORS.textPrimary }
       );
-      ctx.fillStyle = COLORS.target;
-      ctx.fillText(
+      DrawHelpers.drawText(
+        ctx,
         `BRG  ${MathUtils.formatDeg(state.targetBearingDeg, 1).padStart(6, " ")}`,
         24,
-        64
+        64,
+        { font: monoFont, color: COLORS.target }
       );
 
-      // Top-right inclinometer readout
-      ctx.textAlign = "right";
-      ctx.fillStyle = COLORS.brass;
       const side =
         Math.abs(state.heelDeg) < 0.2
           ? "LVL"
           : state.heelDeg < 0
             ? "PORT"
             : "STBD";
-      ctx.fillText(
+      DrawHelpers.drawText(
+        ctx,
         `INC  ${Math.abs(state.heelDeg).toFixed(1)}° ${side}`,
         w - 24,
-        44
+        44,
+        { font: monoFont, color: COLORS.brass, align: "right" }
       );
 
-      // Bottom control hints
-      ctx.textAlign = "center";
-      ctx.textBaseline = "bottom";
-      ctx.font = "500 12px system-ui";
-      ctx.fillStyle = COLORS.textMuted;
-      ctx.fillText(
+      DrawHelpers.drawText(
+        ctx,
         "A / D or ← / → : Steer Azimuth   •   W / S or ↑ / ↓ : Trim Heel   •   Drag : Aim Needle   •   R : Reset",
         w / 2,
-        h - 14
+        h - 14,
+        {
+          font: "500 12px system-ui",
+          color: COLORS.textMuted,
+          align: "center",
+          baseline: "bottom",
+        }
       );
     }
   }
 
   /**
-   * Application bootstrap and requestAnimationFrame loop.
+   * Single-instance requestAnimationFrame loop with clamped delta time.
+   */
+  class AnimationLoop {
+    constructor({ onUpdate, onRender }) {
+      this.onUpdate = onUpdate;
+      this.onRender = onRender;
+      this.rafId = null;
+      this.running = false;
+      this.lastTime = 0;
+
+      this._tick = (now) => {
+        if (!this.running) return;
+
+        const rawDt = (now - this.lastTime) / 1000;
+        const dt = MathUtils.clamp(rawDt, 0, CONFIG.MAX_DT);
+        this.lastTime = now;
+
+        this.onUpdate(dt);
+        this.onRender();
+
+        if (this.running) {
+          this.rafId = requestAnimationFrame(this._tick);
+        }
+      };
+
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden && this.running) {
+          this.lastTime = performance.now();
+        }
+      });
+    }
+
+    start() {
+      if (this.running) return;
+      this.running = true;
+      this.lastTime = performance.now();
+      this.rafId = requestAnimationFrame(this._tick);
+    }
+
+    stop() {
+      if (!this.running) return;
+      this.running = false;
+      if (this.rafId !== null) {
+        cancelAnimationFrame(this.rafId);
+        this.rafId = null;
+      }
+    }
+  }
+
+  let activeLoop = null;
+
+  /**
+   * Application bootstrap ensuring only one animation loop runs.
    */
   function init() {
+    if (activeLoop) return;
+
     const canvas = document.getElementById("game-canvas");
     const container = document.getElementById("game-viewport");
     const frameElement = document.querySelector(".canvas-frame");
@@ -674,19 +850,11 @@
     const state = new NauticalState();
     const renderer = new Renderer(canvas, viewport);
 
-    let lastTime = performance.now();
-
-    function frame(now) {
-      const dt = Math.min((now - lastTime) / 1000, CONFIG.MAX_DT);
-      lastTime = now;
-
-      state.update(dt, input);
-      renderer.render(state);
-
-      requestAnimationFrame(frame);
-    }
-
-    requestAnimationFrame(frame);
+    activeLoop = new AnimationLoop({
+      onUpdate: (dt) => state.update(dt, input),
+      onRender: () => renderer.render(state),
+    });
+    activeLoop.start();
   }
 
   if (document.readyState === "loading") {
