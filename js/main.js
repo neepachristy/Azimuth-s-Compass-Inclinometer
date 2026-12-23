@@ -459,6 +459,120 @@
   }
 
   /**
+   * Pure physics model for the cargo vessel following a Catmull-Rom route.
+   * Completely independent from canvas rendering.
+   */
+  class CargoVessel {
+    constructor(route, options = {}) {
+      this.route = route;
+      this.cruiseSpeed = options.cruiseSpeed ?? 44;
+      this.maxSpeed = options.maxSpeed ?? 56;
+      this.acceleration = options.acceleration ?? 22;
+      this.deceleration = options.deceleration ?? 32;
+      this.turnResponsiveness = options.turnResponsiveness ?? 5.5;
+      this.reset();
+    }
+
+    reset() {
+      this.distance = 0;
+      this.progress = 0;
+      this.speed = 0;
+      this.targetSpeed = this.cruiseSpeed;
+      this.enginePaused = false;
+      this.atStart = true;
+      this.atFinish = false;
+      this.turnRateDegPerSec = 0;
+
+      const initial = this.route.sampleAtDistance(0);
+      this.position = initial ? { x: initial.x, y: initial.y } : { x: 0, y: 0 };
+      this.tangent = initial ? { x: initial.tx, y: initial.ty } : { x: 0, y: -1 };
+      this.normal = initial ? { x: initial.nx, y: initial.ny } : { x: 1, y: 0 };
+      this.headingDeg = this._courseFromTangent(this.tangent);
+    }
+
+    _courseFromTangent(tangent) {
+      return MathUtils.normalizeDeg(
+        MathUtils.radToDeg(Math.atan2(tangent.x, -tangent.y))
+      );
+    }
+
+    toggleEngine() {
+      if (this.atFinish) return;
+      this.enginePaused = !this.enginePaused;
+    }
+
+    update(dt) {
+      const total = this.route.totalLength;
+      if (total <= 0) return;
+
+      const remaining = Math.max(0, total - this.distance);
+
+      // Compute desired speed with smooth kinematic braking into FINISH boundary
+      let desiredSpeed = this.enginePaused ? 0 : this.cruiseSpeed;
+      if (this.atFinish || remaining <= 0.25) {
+        desiredSpeed = 0;
+      } else {
+        const brakingDist = (this.speed * this.speed) / (2 * this.deceleration) + 6;
+        if (remaining <= brakingDist) {
+          desiredSpeed = Math.min(
+            desiredSpeed,
+            Math.max(4, Math.sqrt(2 * this.deceleration * remaining))
+          );
+        }
+      }
+      this.targetSpeed = MathUtils.clamp(desiredSpeed, 0, this.maxSpeed);
+
+      // Smooth acceleration and deceleration
+      if (this.speed < this.targetSpeed) {
+        this.speed = Math.min(this.targetSpeed, this.speed + this.acceleration * dt);
+      } else if (this.speed > this.targetSpeed) {
+        this.speed = Math.max(this.targetSpeed, this.speed - this.deceleration * dt);
+      }
+
+      // Advance along route and stop cleanly at route boundaries [0, total]
+      const nextDistance = this.distance + this.speed * dt;
+      if (nextDistance >= total) {
+        this.distance = total;
+        this.speed = 0;
+        this.atFinish = true;
+        this.atStart = false;
+      } else if (nextDistance <= 0) {
+        this.distance = 0;
+        this.speed = 0;
+        this.atStart = true;
+        this.atFinish = false;
+      } else {
+        this.distance = nextDistance;
+        this.atStart = false;
+        this.atFinish = false;
+      }
+
+      this.progress = MathUtils.clamp(this.distance / total, 0, 1);
+
+      const sample = this.route.sampleAtDistance(this.distance);
+      if (!sample) return;
+
+      this.position.x = sample.x;
+      this.position.y = sample.y;
+      this.tangent.x = sample.tx;
+      this.tangent.y = sample.ty;
+      this.normal.x = sample.nx;
+      this.normal.y = sample.ny;
+
+      // Smoothly align vessel heading to route tangent and record turn rate
+      const targetCourseDeg = this._courseFromTangent(this.tangent);
+      const headingDiff = MathUtils.shortestAngleDiffDeg(
+        this.headingDeg,
+        targetCourseDeg
+      );
+      const stepDeg =
+        headingDiff * Math.min(1, this.turnResponsiveness * dt);
+      this.turnRateDegPerSec = dt > 1e-6 ? stepDeg / dt : 0;
+      this.headingDeg = MathUtils.normalizeDeg(this.headingDeg + stepDeg);
+    }
+  }
+
+  /**
    * Utility helpers for angles and interpolation.
    */
   const MathUtils = {
@@ -687,6 +801,8 @@
         CHART_DATA.routeWaypoints,
         CHART_DATA.routeHalfWidth
       );
+      this.vessel = new CargoVessel(this.route);
+      this._spaceWasDown = false;
       this.reset();
     }
 
@@ -694,10 +810,8 @@
       this.elapsed = 0;
       this.headingDeg = 0;
       this.headingVelocity = 0;
-      this.routeDistance = 0;
-      this.vesselSpeed = 28;
-      this.vesselPos = this.route.sampleAtDistance(0);
-      this.targetBearingDeg = this._bearingFromTangent(this.vesselPos);
+      this.vessel.reset();
+      this.targetBearingDeg = this.vessel.headingDeg;
       this.heelDeg = 0;
       this.targetHeelDeg = 0;
       this.heelTrimDeg = 0;
@@ -715,13 +829,6 @@
       this.inclineStatus = this.computeInclineStatus(0);
       this.seaState = 1.0;
       this.motes = this._createMotes(CONFIG.MOTE_COUNT);
-    }
-
-    _bearingFromTangent(sample) {
-      if (!sample) return 0;
-      return MathUtils.normalizeDeg(
-        MathUtils.radToDeg(Math.atan2(sample.tx, -sample.ty))
-      );
     }
 
     computeInclineStatus(heelDeg) {
@@ -832,24 +939,31 @@
         return;
       }
 
-      // Advance vessel along the Catmull-Rom sailing route
-      this.routeDistance += this.vesselSpeed * dt;
-      if (this.routeDistance > this.route.totalLength) {
-        this.routeDistance -= this.route.totalLength;
+      // Toggle vessel engine pause/resume with Space (edge-triggered)
+      const spaceDown = input.isDown("Space");
+      if (spaceDown && !this._spaceWasDown) {
+        this.vessel.toggleEngine();
       }
-      this.vesselPos = this.route.sampleAtDistance(this.routeDistance);
-      const courseBearingDeg = this._bearingFromTangent(this.vesselPos);
+      this._spaceWasDown = spaceDown;
+
+      // Update cargo vessel physics along the Catmull-Rom route
+      this.vessel.update(dt);
+      const courseBearingDeg = this.vessel.headingDeg;
       this.targetBearingDeg = courseBearingDeg;
 
-      // Connect vessel movement & course misalignment to heel angle
+      // Connect cargo vessel movement, turn rate & course misalignment to heel angle
+      const speedRatio = this.vessel.speed / this.vessel.cruiseSpeed;
       const courseErrorDeg = MathUtils.shortestAngleDiffDeg(
         this.headingDeg,
         courseBearingDeg
       );
       const courseHeel =
-        Math.sin(MathUtils.degToRad(courseErrorDeg)) *
-        (this.vesselSpeed / 28) *
-        9.5;
+        Math.sin(MathUtils.degToRad(courseErrorDeg)) * speedRatio * 9.5;
+      const turnCentrifugalHeel = MathUtils.clamp(
+        this.vessel.turnRateDegPerSec * 0.16 * speedRatio,
+        -14,
+        14
+      );
 
       // Gentle ocean swell + rudder-induced heel + vessel movement lateral load
       const swell =
@@ -857,7 +971,11 @@
         Math.sin(this.elapsed * 0.62 + 1.1) * 2.5;
       const rudderHeel = MathUtils.clamp(this.headingVelocity * 0.14, -22, 22);
       this.targetHeelDeg = MathUtils.clamp(
-        swell * this.seaState + rudderHeel + courseHeel + this.heelTrimDeg,
+        swell * this.seaState +
+          rudderHeel +
+          courseHeel +
+          turnCentrifugalHeel +
+          this.heelTrimDeg,
         -CONFIG.INCLINOMETER.maxAngleDeg,
         CONFIG.INCLINOMETER.maxAngleDeg
       );
@@ -1469,43 +1587,68 @@
     }
 
     _renderVesselOnRoute(ctx, state) {
-      const pos = state.vesselPos;
-      if (!pos) return;
+      const vessel = state.vessel;
+      if (!vessel || !vessel.position) return;
       const { COLORS } = CONFIG;
+      const speedRatio = vessel.speed / vessel.cruiseSpeed;
 
       ctx.save();
-      ctx.translate(pos.x, pos.y);
-      ctx.rotate(MathUtils.degToRad(state.headingDeg));
+      ctx.translate(vessel.position.x, vessel.position.y);
+      ctx.rotate(MathUtils.degToRad(vessel.headingDeg));
 
-      // Subtle V-shaped wake behind stern
-      ctx.strokeStyle = "rgba(165, 243, 235, 0.28)";
-      ctx.lineWidth = 1.2;
-      ctx.beginPath();
-      ctx.moveTo(-2, 8);
-      ctx.lineTo(-7, 19);
-      ctx.moveTo(2, 8);
-      ctx.lineTo(7, 19);
-      ctx.stroke();
+      // Speed-proportional V-shaped wake behind stern
+      if (speedRatio > 0.05) {
+        const wakeLen = 10 + speedRatio * 12;
+        ctx.strokeStyle = `rgba(165, 243, 235, ${(0.32 * speedRatio).toFixed(3)})`;
+        ctx.lineWidth = 1.3;
+        ctx.beginPath();
+        ctx.moveTo(-2.5, 9);
+        ctx.lineTo(-4 - speedRatio * 4.5, wakeLen);
+        ctx.moveTo(2.5, 9);
+        ctx.lineTo(4 + speedRatio * 4.5, wakeLen);
+        ctx.stroke();
+      }
 
-      // Vessel hull silhouette
+      // Cargo vessel hull silhouette
       DrawHelpers.drawPolygon(
         ctx,
         [
-          [0, -10],
-          [5, 2],
-          [3.5, 8],
-          [-3.5, 8],
-          [-5, 2],
+          [0, -13],
+          [5.5, -5],
+          [5.5, 9],
+          [3.5, 11],
+          [-3.5, 11],
+          [-5.5, 9],
+          [-5.5, -5],
         ],
         {
-          fillStyle: COLORS.goldLight,
-          strokeStyle: COLORS.bgTop,
-          lineWidth: 1.2,
+          fillStyle: "#1b2e47",
+          strokeStyle: COLORS.goldLight,
+          lineWidth: 1.3,
         }
       );
 
-      // Bow indicator dot
-      DrawHelpers.drawCircle(ctx, 0, -4, 1.6, { fillStyle: state.inclineStatus.color });
+      // Cargo hold hatches (fore & midship)
+      DrawHelpers.drawRoundedRect(ctx, -3, -5.5, 6, 4.5, 1, {
+        fillStyle: "#8f5438",
+        strokeStyle: COLORS.goldMid,
+        lineWidth: 0.7,
+      });
+      DrawHelpers.drawRoundedRect(ctx, -3, 0.5, 6, 4.5, 1, {
+        fillStyle: "#9e6344",
+        strokeStyle: COLORS.goldMid,
+        lineWidth: 0.7,
+      });
+
+      // Aft bridge superstructure
+      DrawHelpers.drawRoundedRect(ctx, -3.5, 6, 7, 3.2, 0.8, {
+        fillStyle: COLORS.textPrimary,
+      });
+
+      // Status bow light
+      DrawHelpers.drawCircle(ctx, 0, -9, 1.5, {
+        fillStyle: state.inclineStatus.color,
+      });
 
       ctx.restore();
     }
@@ -2202,6 +2345,20 @@
         { font: monoFont, color: COLORS.target }
       );
 
+      const pct = Math.round(state.vessel.progress * 100);
+      const stateTag = state.vessel.atFinish
+        ? "ARRIVED"
+        : state.vessel.enginePaused
+          ? "HOLD"
+          : `${Math.round(state.vessel.speed)}kt`;
+      DrawHelpers.drawText(
+        ctx,
+        `PROG ${String(pct).padStart(3, " ")}% ${stateTag}`,
+        24,
+        64,
+        { font: monoFont, color: COLORS.goldLight }
+      );
+
       // Top-right inclinometer telemetry & status indicator
       const side =
         Math.abs(state.heelDeg) < 0.2
@@ -2264,7 +2421,7 @@
       // Bottom control hint bar
       DrawHelpers.drawText(
         ctx,
-        "A / D or ← / → : Steer Azimuth   •   W / S or ↑ / ↓ : Trim Heel   •   Drag : Aim Needle   •   R : Reset",
+        "A / D or ← / → : Steer Azimuth   •   W / S or ↑ / ↓ : Trim Heel   •   Space : Hold/Sail   •   Drag : Aim   •   R : Reset",
         w / 2,
         h - 14,
         {
