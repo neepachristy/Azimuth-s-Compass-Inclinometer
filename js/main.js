@@ -551,34 +551,58 @@
       this.enginePaused = !this.enginePaused;
     }
 
-    update(dt, frictionSpec = CONFIG.FRICTION.HIGH) {
+    update(dt, frictionSpec = CONFIG.FRICTION.HIGH, throttleInput = 0) {
       const total = this.route.totalLength;
       if (total <= 0) return;
 
       this.deceleration = frictionSpec.deceleration;
       const activeCruise = frictionSpec.cruiseSpeed ?? this.cruiseSpeed;
-      const remaining = Math.max(0, total - this.distance);
+      const remainingToFinish = Math.max(0, total - this.distance);
+      const remainingToStart = Math.max(0, this.distance);
 
-      // Compute desired speed with smooth kinematic braking into FINISH boundary
-      let desiredSpeed = this.enginePaused ? 0 : activeCruise;
-      if (this.atFinish || remaining <= 0.25) {
-        desiredSpeed = 0;
-      } else {
+      // Ship only moves under W (+1 forward) / S (-1 backward); releasing both decelerates to 0
+      let desiredSpeed = 0;
+      if (!this.enginePaused) {
+        if (throttleInput > 0 && !this.atFinish) {
+          desiredSpeed = activeCruise;
+        } else if (throttleInput < 0 && !this.atStart) {
+          desiredSpeed = -activeCruise * 0.7;
+        }
+      }
+
+      // Smooth kinematic braking near route boundaries [0, total]
+      if (desiredSpeed > 0) {
         const brakingDist = (this.speed * this.speed) / (2 * this.deceleration) + 4;
-        if (remaining <= brakingDist) {
+        if (remainingToFinish <= brakingDist) {
           desiredSpeed = Math.min(
             desiredSpeed,
-            Math.max(4, Math.sqrt(2 * this.deceleration * remaining))
+            Math.max(4, Math.sqrt(2 * this.deceleration * remainingToFinish))
+          );
+        }
+      } else if (desiredSpeed < 0) {
+        const brakingDist = (this.speed * this.speed) / (2 * this.deceleration) + 4;
+        if (remainingToStart <= brakingDist) {
+          desiredSpeed = Math.max(
+            desiredSpeed,
+            -Math.max(4, Math.sqrt(2 * this.deceleration * remainingToStart))
           );
         }
       }
-      this.targetSpeed = MathUtils.clamp(desiredSpeed, 0, this.maxSpeed);
 
-      // Smooth acceleration and friction-driven deceleration (320 HIGH / 18 ZERO)
+      this.targetSpeed = MathUtils.clamp(desiredSpeed, -this.maxSpeed, this.maxSpeed);
+
+      // Smooth acceleration toward targetSpeed and friction-driven deceleration when keys are released
       if (this.speed < this.targetSpeed) {
-        this.speed = Math.min(this.targetSpeed, this.speed + this.acceleration * dt);
+        const rate = this.speed < 0 ? this.deceleration : this.acceleration;
+        this.speed = Math.min(this.targetSpeed, this.speed + rate * dt);
       } else if (this.speed > this.targetSpeed) {
-        this.speed = Math.max(this.targetSpeed, this.speed - this.deceleration * dt);
+        const rate = this.speed > 0 ? this.deceleration : this.acceleration;
+        this.speed = Math.max(this.targetSpeed, this.speed - rate * dt);
+      }
+
+      // Snap tiny residual speed to zero when stopped
+      if (this.targetSpeed === 0 && Math.abs(this.speed) < 0.15) {
+        this.speed = 0;
       }
 
       // Advance along route and stop cleanly at route boundaries [0, total]
@@ -1149,28 +1173,23 @@
         50
       );
 
-      // W / S move cargo laterally across the deck
-      let cargoInput = 0;
-      if (input.isDown("KeyW")) cargoInput += 1;
-      if (input.isDown("KeyS")) cargoInput -= 1;
-      this.cargoOffset = MathUtils.clamp(
-        this.cargoOffset + cargoInput * 1.15 * dt,
-        -1,
-        1
-      );
+      // W moves ship forward, S moves ship backward; releasing both decelerates to a stop
+      let throttleInput = 0;
+      if (input.isDown("KeyW")) throttleInput += 1;
+      if (input.isDown("KeyS")) throttleInput -= 1;
 
       // Update cargo vessel physics along the Catmull-Rom route with active friction
       if (this.vesselStatus === "CAPSIZED") {
         this.vessel.speed = 0;
       } else {
-        this.vessel.update(dt, this.activeFriction);
+        this.vessel.update(dt, this.activeFriction, throttleInput);
       }
       this.activeFriction = this.getActiveFriction();
       const courseBearingDeg = this.vessel.headingDeg;
       this.targetBearingDeg = courseBearingDeg;
 
       // Connect cargo vessel movement, turn rate, cargo shift & misalignment to heel angle
-      const speedRatio = this.vessel.speed / this.vessel.cruiseSpeed;
+      const speedRatio = Math.abs(this.vessel.speed) / this.vessel.cruiseSpeed;
       const courseErrorDeg = MathUtils.shortestAngleDiffDeg(
         this.headingDeg,
         courseBearingDeg
@@ -1257,7 +1276,7 @@
       // Stable movement rewards & x1..x5 combo progression
       if (
         this.inclineStatus.level === 0 &&
-        this.vessel.speed > 2 &&
+        Math.abs(this.vessel.speed) > 2 &&
         this.vesselStatus === "NORMAL"
       ) {
         this.stableStreakTime += dt;
@@ -2196,7 +2215,7 @@
       const vessel = state.vessel;
       if (!vessel || !vessel.position) return;
       const { COLORS } = CONFIG;
-      const speedRatio = vessel.speed / vessel.cruiseSpeed;
+      const speedRatio = Math.abs(vessel.speed) / vessel.cruiseSpeed;
 
       ctx.save();
       ctx.translate(vessel.position.x, vessel.position.y);
@@ -2972,11 +2991,14 @@
       );
 
       const pct = Math.round(state.vessel.progress * 100);
+      const absSpd = Math.round(Math.abs(state.vessel.speed));
       const stateTag = state.vessel.atFinish
         ? "ARRIVED"
         : state.vessel.enginePaused
           ? "HOLD"
-          : `${Math.round(state.vessel.speed)}kt`;
+          : state.vessel.speed < -0.5
+            ? `REV ${absSpd}kt`
+            : `${absSpd}kt`;
       DrawHelpers.drawText(
         ctx,
         `PROG  ${String(pct).padStart(3, " ")}% ${stateTag}`,
@@ -3096,7 +3118,7 @@
       // Bottom control hint bar
       DrawHelpers.drawText(
         ctx,
-        "↑/D ↓/A : Angle  •  W/S : Cargo  •  Q/E : Lane  •  C : Center  •  F : Friction  •  ←/→ : Compass  •  R : Replay",
+        "W/S : Move Ship  •  ↑/D ↓/A : Angle  •  Q/E : Lane  •  C : Center  •  F : Friction  •  ←/→ : Compass  •  R : Replay",
         w / 2,
         h - 14,
         {
