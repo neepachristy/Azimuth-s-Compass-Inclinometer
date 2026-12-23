@@ -51,6 +51,15 @@
         capsizeDeg: 56,
       },
       timeLimitSec: 90,
+      weather: {
+        stormIntensity: 0.15,
+        baseWindDeg: 250,
+        baseWindForce: 3.0,
+        surgeIntervalSec: 18,
+        surgeStrength: 3.0,
+        currentVec: { x: 0.15, y: -0.05 },
+        squallZones: [],
+      },
       starRequirements: {
         oneStar: { minScore: 400, maxMistakes: 5 },
         twoStars: { minScore: 720, maxMistakes: 2, maxTimeSec: 75 },
@@ -105,6 +114,18 @@
         capsizeDeg: 54,
       },
       timeLimitSec: 80,
+      weather: {
+        stormIntensity: 0.45,
+        baseWindDeg: 270,
+        baseWindForce: 5.5,
+        surgeIntervalSec: 12,
+        surgeStrength: 7.5,
+        currentVec: { x: -0.35, y: 0.15 },
+        squallZones: [
+          { name: "WESTERN SQUALL", start: 0.20, end: 0.46, windDeg: 270, force: 9.5, rain: 0.45 },
+          { name: "EASTERN GALE", start: 0.58, end: 0.86, windDeg: 90, force: 11.0, rain: 0.55 },
+        ],
+      },
       starRequirements: {
         oneStar: { minScore: 450, maxMistakes: 4 },
         twoStars: { minScore: 800, maxMistakes: 2, maxTimeSec: 68 },
@@ -160,6 +181,18 @@
         capsizeDeg: 48,
       },
       timeLimitSec: 75,
+      weather: {
+        stormIntensity: 0.62,
+        baseWindDeg: 255,
+        baseWindForce: 7.0,
+        surgeIntervalSec: 9.5,
+        surgeStrength: 10.5,
+        currentVec: { x: 0.45, y: -0.25 },
+        squallZones: [
+          { name: "WESTERN SQUALL", start: 0.15, end: 0.45, windDeg: 260, force: 12.5, rain: 0.60 },
+          { name: "EASTERN GALE", start: 0.54, end: 0.88, windDeg: 95, force: 13.5, rain: 0.68 },
+        ],
+      },
       starRequirements: {
         oneStar: { minScore: 500, maxMistakes: 4 },
         twoStars: { minScore: 880, maxMistakes: 2, maxTimeSec: 64 },
@@ -216,6 +249,18 @@
         capsizeDeg: 45,
       },
       timeLimitSec: 70,
+      weather: {
+        stormIntensity: 0.78,
+        baseWindDeg: 280,
+        baseWindForce: 8.5,
+        surgeIntervalSec: 7.5,
+        surgeStrength: 13.5,
+        currentVec: { x: -0.60, y: 0.35 },
+        squallZones: [
+          { name: "WESTERN SQUALL", start: 0.12, end: 0.48, windDeg: 275, force: 15.0, rain: 0.75 },
+          { name: "EASTERN GALE", start: 0.54, end: 0.90, windDeg: 85, force: 16.0, rain: 0.82 },
+        ],
+      },
       starRequirements: {
         oneStar: { minScore: 550, maxMistakes: 3 },
         twoStars: { minScore: 950, maxMistakes: 1, maxTimeSec: 58 },
@@ -273,6 +318,18 @@
         capsizeDeg: 42,
       },
       timeLimitSec: 65,
+      weather: {
+        stormIntensity: 0.95,
+        baseWindDeg: 265,
+        baseWindForce: 10.5,
+        surgeIntervalSec: 6.0,
+        surgeStrength: 16.5,
+        currentVec: { x: 0.75, y: -0.45 },
+        squallZones: [
+          { name: "WESTERN SQUALL", start: 0.10, end: 0.46, windDeg: 268, force: 18.0, rain: 0.90 },
+          { name: "EASTERN GALE", start: 0.50, end: 0.92, windDeg: 92, force: 19.5, rain: 0.95 },
+        ],
+      },
       starRequirements: {
         oneStar: { minScore: 600, maxMistakes: 3 },
         twoStars: { minScore: 1050, maxMistakes: 1, maxTimeSec: 54 },

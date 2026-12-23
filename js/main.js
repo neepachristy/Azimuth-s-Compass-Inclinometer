@@ -1052,7 +1052,116 @@
       this.inclineStatus = this.computeInclineStatus(0);
       this.seaState = level.difficulty.seaState;
       this.speedMult = level.difficulty.speedMult;
+      this.weatherState = {
+        activeZoneName: null,
+        windDeg: (level.weather && level.weather.baseWindDeg) || 260,
+        windForce: (level.weather && level.weather.baseWindForce) || 3,
+        rainIntensity: (level.weather && level.weather.stormIntensity) || 0.15,
+        windHeelDeg: 0,
+        crossSurgeDeg: 0,
+        surgeActive: false,
+        currentPushSpeed: 0,
+        lightningAlpha: 0,
+        lightningCooldown: 3.5,
+      };
+      this.rainDrops = this._createRainDrops(64);
       this.motes = this._createMotes(CONFIG.MOTE_COUNT);
+    }
+
+    _createRainDrops(count) {
+      const drops = [];
+      for (let i = 0; i < count; i++) {
+        drops.push({
+          x: ((i * 97) % CONFIG.LOGICAL_WIDTH),
+          y: ((i * 73) % CONFIG.LOGICAL_HEIGHT),
+          len: 10 + (i % 4) * 4,
+          speed: 240 + (i % 5) * 45,
+        });
+      }
+      return drops;
+    }
+
+    _updateEnvironmentAndStorms(dt) {
+      const wCfg = this.level.weather || {
+        stormIntensity: 0.15,
+        baseWindDeg: 260,
+        baseWindForce: 3.0,
+        surgeIntervalSec: 18,
+        surgeStrength: 3.0,
+        currentVec: { x: 0.1, y: 0 },
+        squallZones: [],
+      };
+
+      // Check active storm zone (Western Squall / Eastern Gale) by route progress
+      const prog = this.vessel.progress;
+      let activeZone = null;
+      for (const z of wCfg.squallZones || []) {
+        if (prog >= z.start && prog <= z.end) {
+          activeZone = z;
+          break;
+        }
+      }
+
+      const targetWindDeg = activeZone ? activeZone.windDeg : wCfg.baseWindDeg;
+      const gust = Math.sin(this.elapsed * 2.3) * 1.8 + Math.sin(this.elapsed * 4.1) * 1.1;
+      const targetWindForce = (activeZone ? activeZone.force : wCfg.baseWindForce) + gust;
+      const targetRain = activeZone
+        ? activeZone.rain
+        : wCfg.stormIntensity * 0.45;
+
+      const ws = this.weatherState;
+      ws.activeZoneName = activeZone ? activeZone.name : null;
+      const windDiff = MathUtils.shortestAngleDiffDeg(ws.windDeg, targetWindDeg);
+      ws.windDeg = MathUtils.normalizeDeg(ws.windDeg + windDiff * Math.min(1, 2.5 * dt));
+      ws.windForce += (targetWindForce - ws.windForce) * Math.min(1, 3.0 * dt);
+      ws.rainIntensity += (targetRain - ws.rainIntensity) * Math.min(1, 2.5 * dt);
+
+      // Wind lateral force relative to vessel heading -> induces heel
+      const windRelRad = MathUtils.degToRad(ws.windDeg - this.vessel.headingDeg);
+      ws.windHeelDeg = Math.sin(windRelRad) * ws.windForce;
+
+      // Periodic cross-surge wave pulses
+      const surgePeriod = wCfg.surgeIntervalSec || 12;
+      const phaseInPeriod = this.elapsed % surgePeriod;
+      ws.surgeActive = phaseInPeriod < 2.2 && this.elapsed > 1.5;
+      const surgeEnv = ws.surgeActive
+        ? Math.sin((phaseInPeriod / 2.2) * Math.PI)
+        : 0;
+      const surgeSign = Math.floor(this.elapsed / surgePeriod) % 2 === 0 ? 1 : -1;
+      ws.crossSurgeDeg = surgeEnv * surgeSign * (wCfg.surgeStrength || 6);
+
+      // Sea current projection onto vessel tangent -> assists or resists vessel movement
+      const cVec = wCfg.currentVec || { x: 0, y: 0 };
+      const dotTangent =
+        cVec.x * this.vessel.tangent.x + cVec.y * this.vessel.tangent.y;
+      ws.currentPushSpeed = dotTangent * 16 + Math.cos(windRelRad) * (ws.windForce * 0.45);
+
+      // Lightning flashes during heavy squalls/gales
+      if (ws.lightningAlpha > 0) {
+        ws.lightningAlpha = Math.max(0, ws.lightningAlpha - dt * 2.4);
+      }
+      ws.lightningCooldown -= dt;
+      if (ws.lightningCooldown <= 0) {
+        if (ws.rainIntensity >= 0.55) {
+          ws.lightningAlpha = 0.35 + ws.rainIntensity * 0.25;
+        }
+        ws.lightningCooldown = 3.2 + (1 - Math.min(0.9, ws.rainIntensity)) * 4.5;
+      }
+
+      // Animate slanted rain streaks along live wind direction
+      const windRad = MathUtils.degToRad(ws.windDeg);
+      const vxWind = Math.sin(windRad) * (60 + ws.windForce * 10);
+      const vyBase = 210 + ws.rainIntensity * 180;
+      for (const d of this.rainDrops) {
+        d.x += vxWind * dt;
+        d.y += (d.speed + vyBase * 0.35) * dt;
+        if (d.y > CONFIG.LOGICAL_HEIGHT + 20) {
+          d.y = -20;
+          d.x = (d.x + CONFIG.LOGICAL_WIDTH * 1.3) % CONFIG.LOGICAL_WIDTH;
+        }
+        if (d.x > CONFIG.LOGICAL_WIDTH + 20) d.x -= CONFIG.LOGICAL_WIDTH + 40;
+        if (d.x < -20) d.x += CONFIG.LOGICAL_WIDTH + 40;
+      }
     }
 
     _buildRouteHazards() {
@@ -1302,17 +1411,31 @@
       if (input.isDown("KeyW")) throttleInput += 1;
       if (input.isDown("KeyS")) throttleInput -= 1;
 
-      // Update cargo vessel physics along the Catmull-Rom route with active friction
+      // Update environmental currents, squalls/gales, wind & cross-surges
+      this._updateEnvironmentAndStorms(dt);
+
+      // Update cargo vessel physics along the Catmull-Rom route with active friction & currents
       if (this.vesselStatus === "CAPSIZED") {
         this.vessel.speed = 0;
       } else {
         this.vessel.update(dt, this.activeFriction, throttleInput, this.speedMult);
+        // Apply environmental current drift when moving or in zero-friction zones
+        if (!this.vessel.atFinish && !this.vessel.atStart && !this.vessel.enginePaused) {
+          const driftFactor = this.activeFriction.mode === "ZERO" ? 0.55 : 0.22;
+          const nextDist = MathUtils.clamp(
+            this.vessel.distance + this.weatherState.currentPushSpeed * driftFactor * dt,
+            0,
+            this.route.totalLength
+          );
+          this.vessel.distance = nextDist;
+          this.vessel.progress = nextDist / (this.route.totalLength || 1);
+        }
       }
       this.activeFriction = this.getActiveFriction();
       const courseBearingDeg = this.vessel.headingDeg;
       this.targetBearingDeg = courseBearingDeg;
 
-      // Connect cargo vessel movement, turn rate, cargo shift & misalignment to heel angle
+      // Connect cargo vessel movement, turn rate, wind forces & cross-surges to heel angle
       const speedRatio = Math.abs(this.vessel.speed) / this.vessel.cruiseSpeed;
       const courseErrorDeg = MathUtils.shortestAngleDiffDeg(
         this.headingDeg,
@@ -1338,6 +1461,8 @@
           courseHeel +
           turnCentrifugalHeel +
           cargoHeel +
+          this.weatherState.windHeelDeg +
+          this.weatherState.crossSurgeDeg +
           this.heelTrimDeg,
         -CONFIG.INCLINOMETER.maxAngleDeg,
         CONFIG.INCLINOMETER.maxAngleDeg
@@ -1845,6 +1970,7 @@
       this._renderDeepWater(ctx, w, h);
       this._renderBathymetricContours(ctx);
       this._renderChartGrid(ctx, w, h);
+      this._renderCurrents(ctx, state, w, h);
       this._renderWaveSwells(ctx, w, state.elapsed);
       this._renderShallowReefs(ctx);
       this._renderSailingRoute(ctx, state.route, state.elapsed, state.level);
@@ -1856,10 +1982,78 @@
       this._renderCollisionMarkers(ctx, state);
       this._renderRouteLabels(ctx, state.route);
       this._renderFloatingMotes(ctx, state);
+      this._renderAnimatedWeather(ctx, state, w, h);
       this._renderAtmosphericVignette(ctx, w, h);
       this._renderWarningEffects(ctx, state, w, h);
 
       ctx.restore();
+    }
+
+    _renderCurrents(ctx, state, width, height) {
+      const cVec = (state.level.weather && state.level.weather.currentVec) || { x: 0.15, y: 0 };
+      const mag = Math.hypot(cVec.x, cVec.y) || 0.1;
+      const ux = cVec.x / mag;
+      const uy = cVec.y / mag;
+      const speed = 26 + mag * 34;
+
+      ctx.save();
+      ctx.lineCap = "round";
+      ctx.lineWidth = 1.3;
+      ctx.strokeStyle = "rgba(79, 209, 197, 0.13)";
+
+      for (let i = 0; i < 14; i++) {
+        const baseX = (i * 137) % width;
+        const baseY = (i * 89) % height;
+        const travel = (state.elapsed * speed + i * 29) % 160;
+        const x = (baseX + ux * travel + width) % width;
+        const y = (baseY + uy * travel + height) % height;
+
+        ctx.beginPath();
+        ctx.moveTo(x - ux * 12, y - uy * 12);
+        ctx.lineTo(x + ux * 12, y + uy * 12);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    _renderAnimatedWeather(ctx, state, width, height) {
+      const ws = state.weatherState;
+      if (!ws) return;
+
+      // Storm cloud & mist veil during squalls/gales
+      if (ws.rainIntensity > 0.25) {
+        ctx.save();
+        ctx.fillStyle = `rgba(10, 22, 40, ${(ws.rainIntensity * 0.24).toFixed(3)})`;
+        ctx.fillRect(0, 0, width, height);
+        ctx.restore();
+      }
+
+      // Slanted animated rain streaks driven by wind angle
+      if (ws.rainIntensity > 0.18 && state.rainDrops) {
+        const windRad = MathUtils.degToRad(ws.windDeg);
+        const dx = Math.sin(windRad) * (6 + ws.windForce * 0.45);
+        const count = Math.floor(state.rainDrops.length * Math.min(1, ws.rainIntensity + 0.15));
+
+        ctx.save();
+        ctx.strokeStyle = `rgba(182, 224, 248, ${(0.12 + ws.rainIntensity * 0.26).toFixed(3)})`;
+        ctx.lineWidth = 1.05;
+        ctx.beginPath();
+        for (let i = 0; i < count; i++) {
+          const d = state.rainDrops[i];
+          ctx.moveTo(d.x, d.y);
+          ctx.lineTo(d.x + dx, d.y + d.len);
+        }
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Lightning flash overlay
+      if (ws.lightningAlpha > 0.01) {
+        ctx.save();
+        ctx.fillStyle = `rgba(215, 236, 255, ${ws.lightningAlpha.toFixed(3)})`;
+        ctx.fillRect(0, 0, width, height);
+        ctx.restore();
+      }
     }
 
     _renderDeepWater(ctx, width, height) {
@@ -3189,6 +3383,36 @@
           font: "700 8.8px ui-monospace, SFMono-Regular, Menlo, monospace",
           color: fric.color,
           align: "left",
+          baseline: "middle",
+        }
+      );
+
+      // Active storm / wind / cross-surge telemetry badge
+      const ws = state.weatherState;
+      const weatherLabel = ws.surgeActive
+        ? "CROSS-SURGE!"
+        : ws.activeZoneName
+          ? ws.activeZoneName
+          : `WIND ${Math.round(ws.windDeg)}°`;
+      const weatherColor = ws.surgeActive
+        ? "#ff7878"
+        : ws.activeZoneName
+          ? "#f5b041"
+          : COLORS.seafoam;
+      DrawHelpers.drawRoundedRect(ctx, 24, 113, 132, 17, 4, {
+        fillStyle: "rgba(5, 13, 26, 0.85)",
+        strokeStyle: weatherColor,
+        lineWidth: 1,
+      });
+      DrawHelpers.drawText(
+        ctx,
+        weatherLabel,
+        90,
+        122,
+        {
+          font: "700 8.8px ui-monospace, SFMono-Regular, Menlo, monospace",
+          color: weatherColor,
+          align: "center",
           baseline: "middle",
         }
       );
