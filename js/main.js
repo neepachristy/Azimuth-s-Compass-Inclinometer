@@ -64,6 +64,35 @@
       cautionThresholdDeg: 18,
       criticalThresholdDeg: 36,
     },
+    FRICTION: {
+      HIGH: {
+        mode: "HIGH",
+        label: "HIGH",
+        deceleration: 320,
+        cruiseSpeed: 42,
+        heelDamping: 7.2,
+        plumbDamping: 5.6,
+        headingDamping: 3.6,
+        color: "#f5b041",
+      },
+      ZERO: {
+        mode: "ZERO",
+        label: "ZERO",
+        deceleration: 18,
+        cruiseSpeed: 54,
+        heelDamping: 0.65,
+        plumbDamping: 0.50,
+        headingDamping: 0.60,
+        color: "#4fd1c5",
+      },
+    },
+    FRICTION_ZONES: [
+      { start: 0.0, end: 0.22, mode: "HIGH" },
+      { start: 0.22, end: 0.52, mode: "ZERO" },
+      { start: 0.52, end: 0.72, mode: "HIGH" },
+      { start: 0.72, end: 0.88, mode: "ZERO" },
+      { start: 0.88, end: 1.01, mode: "HIGH" },
+    ],
   });
 
   /**
@@ -515,18 +544,20 @@
       this.enginePaused = !this.enginePaused;
     }
 
-    update(dt) {
+    update(dt, frictionSpec = CONFIG.FRICTION.HIGH) {
       const total = this.route.totalLength;
       if (total <= 0) return;
 
+      this.deceleration = frictionSpec.deceleration;
+      const activeCruise = frictionSpec.cruiseSpeed ?? this.cruiseSpeed;
       const remaining = Math.max(0, total - this.distance);
 
       // Compute desired speed with smooth kinematic braking into FINISH boundary
-      let desiredSpeed = this.enginePaused ? 0 : this.cruiseSpeed;
+      let desiredSpeed = this.enginePaused ? 0 : activeCruise;
       if (this.atFinish || remaining <= 0.25) {
         desiredSpeed = 0;
       } else {
-        const brakingDist = (this.speed * this.speed) / (2 * this.deceleration) + 6;
+        const brakingDist = (this.speed * this.speed) / (2 * this.deceleration) + 4;
         if (remaining <= brakingDist) {
           desiredSpeed = Math.min(
             desiredSpeed,
@@ -536,7 +567,7 @@
       }
       this.targetSpeed = MathUtils.clamp(desiredSpeed, 0, this.maxSpeed);
 
-      // Smooth acceleration and deceleration
+      // Smooth acceleration and friction-driven deceleration (320 HIGH / 18 ZERO)
       if (this.speed < this.targetSpeed) {
         this.speed = Math.min(this.targetSpeed, this.speed + this.acceleration * dt);
       } else if (this.speed > this.targetSpeed) {
@@ -891,7 +922,8 @@
       this.heelTrimDeg = 0;
       this.heelVelocity = 0;
       this.cargoOffset = 0;
-      this.frictionEnabled = true;
+      this.frictionOverride = null; // null = automatic route-progress zones
+      this.activeFriction = this.getActiveFriction();
       this.plumbAngleDeg = 0;
       this.plumbVelocity = 0;
       this.balance = {
@@ -905,6 +937,24 @@
       this.inclineStatus = this.computeInclineStatus(0);
       this.seaState = 1.0;
       this.motes = this._createMotes(CONFIG.MOTE_COUNT);
+    }
+
+    getAutoFrictionMode(progress) {
+      for (const zone of CONFIG.FRICTION_ZONES) {
+        if (progress >= zone.start && progress < zone.end) {
+          return zone.mode;
+        }
+      }
+      return "HIGH";
+    }
+
+    getActiveFriction() {
+      const autoMode = this.getAutoFrictionMode(this.vessel.progress);
+      const mode = this.frictionOverride ?? autoMode;
+      return {
+        ...CONFIG.FRICTION[mode],
+        isAuto: this.frictionOverride === null,
+      };
     }
 
     computeInclineStatus(heelDeg) {
@@ -996,11 +1046,13 @@
         this.vessel.setLane(1);
       }
       if (input.consumePress("KeyF")) {
-        this.frictionEnabled = !this.frictionEnabled;
+        const current = this.getActiveFriction().mode;
+        this.frictionOverride = current === "HIGH" ? "ZERO" : "HIGH";
       }
 
-      const headingDamping = this.frictionEnabled ? 3.6 : 0.65;
-      const heelDamping = this.frictionEnabled ? 7.2 : 0.85;
+      this.activeFriction = this.getActiveFriction();
+      const headingDamping = this.activeFriction.headingDamping;
+      const heelDamping = this.activeFriction.heelDamping;
 
       // Azimuth compass steering (ArrowLeft / ArrowRight)
       let turnInput = 0;
@@ -1048,8 +1100,9 @@
         1
       );
 
-      // Update cargo vessel physics along the Catmull-Rom route
-      this.vessel.update(dt);
+      // Update cargo vessel physics along the Catmull-Rom route with active friction
+      this.vessel.update(dt, this.activeFriction);
+      this.activeFriction = this.getActiveFriction();
       const courseBearingDeg = this.vessel.headingDeg;
       this.targetBearingDeg = courseBearingDeg;
 
@@ -1119,7 +1172,7 @@
       const heelRad = MathUtils.degToRad(this.heelDeg);
       const lateralG = Math.sin(heelRad);
       const verticalG = Math.cos(heelRad);
-      const plumbDamping = this.frictionEnabled ? 5.6 : 0.65;
+      const plumbDamping = this.activeFriction.plumbDamping;
 
       // Plumb bob pendulum physics in vessel-local frame
       const targetPlumbDeg = -this.heelDeg;
@@ -1518,10 +1571,43 @@
       ctx.stroke();
       ctx.setLineDash([]);
 
+      this._renderFrictionZonesOnRoute(ctx, route);
       this._renderRouteChevrons(ctx, route, elapsed);
       this._renderRouteEndpoints(ctx, route, elapsed);
 
       ctx.restore();
+    }
+
+    _renderFrictionZonesOnRoute(ctx, route) {
+      for (const zone of CONFIG.FRICTION_ZONES) {
+        if (zone.mode !== "ZERO") continue;
+        const startDist = zone.start * route.totalLength;
+        const endDist = Math.min(1, zone.end) * route.totalLength;
+        const steps = 18;
+        const leftPts = [];
+        const rightPts = [];
+
+        for (let i = 0; i <= steps; i++) {
+          const d = startDist + ((endDist - startDist) * i) / steps;
+          const pt = route.sampleAtDistance(d);
+          if (!pt) continue;
+          leftPts.push([pt.x + pt.nx * route.halfWidth, pt.y + pt.ny * route.halfWidth]);
+          rightPts.push([pt.x - pt.nx * route.halfWidth, pt.y - pt.ny * route.halfWidth]);
+        }
+
+        if (leftPts.length < 2) continue;
+        ctx.beginPath();
+        ctx.moveTo(leftPts[0][0], leftPts[0][1]);
+        for (let i = 1; i < leftPts.length; i++) {
+          ctx.lineTo(leftPts[i][0], leftPts[i][1]);
+        }
+        for (let i = rightPts.length - 1; i >= 0; i--) {
+          ctx.lineTo(rightPts[i][0], rightPts[i][1]);
+        }
+        ctx.closePath();
+        ctx.fillStyle = "rgba(79, 209, 197, 0.16)";
+        ctx.fill();
+      }
     }
 
     _renderRouteChevrons(ctx, route, elapsed) {
@@ -1719,11 +1805,14 @@
       ctx.translate(vessel.position.x, vessel.position.y);
       ctx.rotate(MathUtils.degToRad(vessel.headingDeg));
 
-      // Speed-proportional V-shaped wake behind stern
+      // Speed-proportional V-shaped wake behind stern (cyan in ZERO friction, amber-tinted in HIGH)
       if (speedRatio > 0.05) {
         const wakeLen = 10 + speedRatio * 12;
-        ctx.strokeStyle = `rgba(165, 243, 235, ${(0.32 * speedRatio).toFixed(3)})`;
-        ctx.lineWidth = 1.3;
+        const isZero = state.activeFriction && state.activeFriction.mode === "ZERO";
+        ctx.strokeStyle = isZero
+          ? `rgba(79, 209, 197, ${(0.48 * speedRatio).toFixed(3)})`
+          : `rgba(245, 176, 65, ${(0.34 * speedRatio).toFixed(3)})`;
+        ctx.lineWidth = isZero ? 1.6 : 1.3;
         ctx.beginPath();
         ctx.moveTo(-2.5, 9);
         ctx.lineTo(-4 - speedRatio * 4.5, wakeLen);
@@ -2482,14 +2571,36 @@
         64,
         { font: monoFont, color: COLORS.goldLight }
       );
+      const fric = state.activeFriction;
+      const fricSource = fric.isAuto ? "AUTO" : "MAN";
       DrawHelpers.drawText(
         ctx,
-        `LANE ${state.vessel.getLaneLabel()}  •  FRIC ${state.frictionEnabled ? "ON" : "LOW"}`,
+        `LANE ${state.vessel.getLaneLabel()}`,
         24,
-        83,
+        82,
         {
           font: "600 10.5px ui-monospace, SFMono-Regular, Menlo, monospace",
           color: COLORS.textMuted,
+        }
+      );
+
+      // Clear friction mode & deceleration indicator badge
+      DrawHelpers.drawRoundedRect(ctx, 24, 98, 128, 17, 4, {
+        fillStyle: "rgba(5, 13, 26, 0.85)",
+        strokeStyle: fric.color,
+        lineWidth: 1,
+      });
+      DrawHelpers.drawCircle(ctx, 34, 106.5, 2.5, { fillStyle: fric.color });
+      DrawHelpers.drawText(
+        ctx,
+        `FRIC ${fric.label} (${fric.deceleration}) ${fricSource}`,
+        42,
+        107,
+        {
+          font: "700 8.8px ui-monospace, SFMono-Regular, Menlo, monospace",
+          color: fric.color,
+          align: "left",
+          baseline: "middle",
         }
       );
 
