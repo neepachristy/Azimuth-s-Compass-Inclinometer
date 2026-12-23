@@ -1593,9 +1593,14 @@
         }
       }
 
-      // Reset / Replay with R
+      // Reset / Replay with R (preserves progression)
       if (input.isDown("KeyR")) {
         this.reset();
+        return;
+      }
+
+      // Freeze voyage physics once route is completed (modal remains interactive)
+      if (this.routeCompleted) {
         return;
       }
 
@@ -2200,6 +2205,7 @@
           this.balance.stability = 0;
           this.capsizes += 1;
           this._registerMistake(200);
+          if (window.nauticalAudio) window.nauticalAudio.playCapsize();
         }
       } else {
         this.tippingTimer = Math.max(0, this.tippingTimer - dt * 1.5);
