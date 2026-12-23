@@ -86,36 +86,32 @@
         color: "#4fd1c5",
       },
     },
-    LEVELS: [
-      {
-        id: "harbor",
-        name: "HARBOR CHANNEL",
-        subtitle: "Calm coastal passage",
-        seaState: 1.0,
-        speedMult: 1.0,
-      },
-      {
-        id: "squall",
-        name: "NORTHERN SQUALL",
-        subtitle: "Swelling crosswinds",
-        seaState: 1.4,
-        speedMult: 1.1,
-      },
-      {
-        id: "tempest",
-        name: "TEMPEST STRAIT",
-        subtitle: "Heavy gale & sharp heel",
-        seaState: 1.85,
-        speedMult: 1.2,
-      },
-    ],
-    FRICTION_ZONES: [
-      { start: 0.0, end: 0.22, mode: "HIGH" },
-      { start: 0.22, end: 0.52, mode: "ZERO" },
-      { start: 0.52, end: 0.72, mode: "HIGH" },
-      { start: 0.72, end: 0.88, mode: "ZERO" },
-      { start: 0.88, end: 1.01, mode: "HIGH" },
-    ],
+    LEVELS: Array.isArray(window.GAME_LEVELS) && window.GAME_LEVELS.length
+      ? window.GAME_LEVELS
+      : [
+          {
+            id: "calm-harbor",
+            chartCode: "CHART 01",
+            name: "Calm Harbor",
+            subtitle: "Wide channel & gentle harbor swell",
+            difficulty: { label: "CADET", seaState: 0.85, speedMult: 0.95, color: "#38e8b0" },
+            routeHalfWidth: 22,
+            laneSpacing: 14,
+            waypoints: [
+              [116, 530], [232, 496], [200, 368], [248, 240], [216, 130],
+              [398, 98], [578, 130], [548, 250], [598, 368], [556, 490], [682, 530],
+            ],
+            targets: { targetScore: 900, hazards: [] },
+            frictionZones: [{ start: 0.0, end: 1.01, mode: "HIGH" }],
+            angleLimits: { cautionDeg: 20, criticalDeg: 38, capsizeDeg: 56 },
+            timeLimitSec: 90,
+            starRequirements: {
+              oneStar: { minScore: 400, maxMistakes: 5 },
+              twoStars: { minScore: 720, maxMistakes: 2, maxTimeSec: 75 },
+              threeStars: { minScore: 950, maxMistakes: 0, maxTimeSec: 55 },
+            },
+          },
+        ],
   });
 
   /**
@@ -529,6 +525,7 @@
       this.acceleration = options.acceleration ?? 95;
       this.deceleration = options.deceleration ?? 320;
       this.turnResponsiveness = options.turnResponsiveness ?? 6.5;
+      this.laneSpacing = options.laneSpacing ?? 12;
       this.reset();
     }
 
@@ -651,8 +648,8 @@
       const sample = this.route.sampleAtDistance(this.distance);
       if (!sample) return;
 
-      // Smoothly transition lateral lane offset (-12, 0, +12) along route normal
-      const targetLaneOffset = (this.laneIndex - 1) * 12;
+      // Smoothly transition lateral lane offset along route normal
+      const targetLaneOffset = (this.laneIndex - 1) * this.laneSpacing;
       this.laneOffset +=
         (targetLaneOffset - this.laneOffset) * Math.min(1, 6.0 * dt);
 
@@ -971,11 +968,6 @@
    */
   class NauticalState {
     constructor() {
-      this.route = new CatmullRomRoute(
-        CHART_DATA.routeWaypoints,
-        CHART_DATA.routeHalfWidth
-      );
-      this.vessel = new CargoVessel(this.route);
       this._spaceWasDown = false;
       this.screen = "SAILING"; // SAILING | MAP
       this.currentLevelIndex = 0;
@@ -984,6 +976,10 @@
         bestStars: 0,
       }));
       this.reset();
+    }
+
+    getCurrentLevel() {
+      return CONFIG.LEVELS[this.currentLevelIndex] || CONFIG.LEVELS[0];
     }
 
     selectLevel(index) {
@@ -997,6 +993,16 @@
     }
 
     reset() {
+      const level = this.getCurrentLevel();
+      this.level = level;
+      this.route = new CatmullRomRoute(
+        level.waypoints,
+        level.routeHalfWidth
+      );
+      this.vessel = new CargoVessel(this.route, {
+        laneSpacing: level.laneSpacing,
+      });
+
       this.elapsed = 0;
       this.headingDeg = 0;
       this.headingVelocity = 0;
@@ -1019,6 +1025,8 @@
       this.tippingTimer = 0;
       this.recoveryProgress = 0;
       this.runTimer = 0;
+      this.timeRemaining = level.timeLimitSec;
+      this.timeExpired = false;
       this.score = 0;
       this.combo = 1;
       this.maxCombo = 1;
@@ -1040,16 +1048,17 @@
         bobX: 0,
         bobY: 1,
       };
+      this.angleLimits = level.angleLimits;
       this.inclineStatus = this.computeInclineStatus(0);
-      const level = CONFIG.LEVELS[this.currentLevelIndex] || CONFIG.LEVELS[0];
-      this.seaState = level.seaState;
-      this.speedMult = level.speedMult;
+      this.seaState = level.difficulty.seaState;
+      this.speedMult = level.difficulty.speedMult;
       this.motes = this._createMotes(CONFIG.MOTE_COUNT);
     }
 
     _buildRouteHazards() {
       const hazards = [];
-      for (const h of CHART_DATA.routeHazards) {
+      const list = (this.level && this.level.targets && this.level.targets.hazards) || [];
+      for (const h of list) {
         const sample = this.route.sampleAtDistance(
           h.fraction * this.route.totalLength
         );
@@ -1067,7 +1076,8 @@
     }
 
     getAutoFrictionMode(progress) {
-      for (const zone of CONFIG.FRICTION_ZONES) {
+      const zones = (this.level && this.level.frictionZones) || [];
+      for (const zone of zones) {
         if (progress >= zone.start && progress < zone.end) {
           return zone.mode;
         }
@@ -1076,7 +1086,7 @@
     }
 
     getActiveFriction() {
-      const autoMode = this.getAutoFrictionMode(this.vessel.progress);
+      const autoMode = this.getAutoFrictionMode(this.vessel ? this.vessel.progress : 0);
       const mode = this.frictionOverride ?? autoMode;
       return {
         ...CONFIG.FRICTION[mode],
@@ -1086,9 +1096,12 @@
 
     computeInclineStatus(heelDeg) {
       const absDeg = Math.abs(heelDeg);
-      const { cautionThresholdDeg, criticalThresholdDeg } = CONFIG.INCLINOMETER;
+      const limits = this.angleLimits || {
+        cautionDeg: CONFIG.INCLINOMETER.cautionThresholdDeg,
+        criticalDeg: CONFIG.INCLINOMETER.criticalThresholdDeg,
+      };
 
-      if (absDeg < cautionThresholdDeg) {
+      if (absDeg < limits.cautionDeg) {
         return {
           label: "STABLE",
           color: "#38e8b0",
@@ -1096,7 +1109,7 @@
           level: 0,
         };
       }
-      if (absDeg < criticalThresholdDeg) {
+      if (absDeg < limits.criticalDeg) {
         return {
           label: "CAUTION",
           color: "#f5b041",
@@ -1151,28 +1164,25 @@
 
       const click = input.consumeClick();
 
-      // Level Selection (MAP) screen interaction
+      // Level Selection (MAP) screen interaction (5 configurable charts)
       if (this.screen === "MAP") {
         if (input.consumePress("Digit1")) this.selectLevel(0);
         if (input.consumePress("Digit2")) this.selectLevel(1);
         if (input.consumePress("Digit3")) this.selectLevel(2);
+        if (input.consumePress("Digit4")) this.selectLevel(3);
+        if (input.consumePress("Digit5")) this.selectLevel(4);
         if (input.consumePress("Enter") || input.consumePress("Space")) {
           this.selectLevel(this.currentLevelIndex);
         }
         if (click) {
-          const cardW = 190;
-          const cardH = 166;
-          const gap = 22;
-          const totalW = CONFIG.LEVELS.length * cardW + (CONFIG.LEVELS.length - 1) * gap;
-          const startX = (CONFIG.LOGICAL_WIDTH - totalW) * 0.5;
-          const cardY = 218;
-          for (let i = 0; i < CONFIG.LEVELS.length; i++) {
-            const cx = startX + i * (cardW + gap);
+          const cards = Renderer.getLevelCardRects(CONFIG.LOGICAL_WIDTH);
+          for (let i = 0; i < cards.length && i < CONFIG.LEVELS.length; i++) {
+            const c = cards[i];
             if (
-              click.x >= cx &&
-              click.x <= cx + cardW &&
-              click.y >= cardY &&
-              click.y <= cardY + cardH
+              click.x >= c.x &&
+              click.x <= c.x + c.w &&
+              click.y >= c.y &&
+              click.y <= c.y + c.h
             ) {
               this.selectLevel(i);
               return;
@@ -1378,6 +1388,10 @@
       if (this.routeCompleted) return;
 
       this.runTimer += dt;
+      this.timeRemaining = Math.max(0, this.level.timeLimitSec - this.runTimer);
+      if (this.timeRemaining <= 0) {
+        this.timeExpired = true;
+      }
       this.stabilitySum += this.balance.stability;
       this.stabilitySamples += 1;
 
@@ -1405,10 +1419,13 @@
         this.stableStreakTime = Math.max(0, this.stableStreakTime - dt * 1.5);
       }
 
-      // Route completion bonus & star rating
+      // Route completion bonus & per-level star requirements
       if (this.vessel.atFinish) {
         this.routeCompleted = true;
-        const timeBonus = Math.max(0, Math.round(300 - this.runTimer * 5));
+        const timeBonus = Math.max(
+          0,
+          Math.round((this.level.timeLimitSec - this.runTimer) * 5)
+        );
         const cleanBonus = this.mistakes === 0 ? 250 : 0;
         this.completionBonus = 500 + timeBonus + cleanBonus;
         this.score = Math.round(this.score + this.completionBonus);
@@ -1418,16 +1435,31 @@
             ? Math.round(this.stabilitySum / this.stabilitySamples)
             : Math.round(this.balance.stability);
 
-        let stars = 1;
-        if (this.mistakes === 0 && this.score >= 950) {
+        const req = this.level.starRequirements;
+        let stars = 0;
+        if (
+          this.score >= req.threeStars.minScore &&
+          this.mistakes <= req.threeStars.maxMistakes &&
+          this.runTimer <= req.threeStars.maxTimeSec
+        ) {
           stars = 3;
-        } else if (this.mistakes <= 2 && this.score >= 650) {
+        } else if (
+          this.score >= req.twoStars.minScore &&
+          this.mistakes <= req.twoStars.maxMistakes &&
+          this.runTimer <= req.twoStars.maxTimeSec
+        ) {
           stars = 2;
+        } else if (
+          this.score >= req.oneStar.minScore &&
+          this.mistakes <= req.oneStar.maxMistakes
+        ) {
+          stars = 1;
         }
 
         this.finalStats = {
           score: this.score,
           time: this.runTimer,
+          timeLimit: this.level.timeLimitSec,
           avgStability,
           maxCombo: this.maxCombo,
           mistakes: this.mistakes,
@@ -1451,7 +1483,7 @@
       }
 
       // Decay collision stability penalty when inclination is STABLE
-      if (Math.abs(this.heelDeg) < CONFIG.INCLINOMETER.cautionThresholdDeg) {
+      if (Math.abs(this.heelDeg) < this.angleLimits.cautionDeg) {
         this.collisionPenalty = Math.max(0, this.collisionPenalty - 6.5 * dt);
       } else {
         this.collisionPenalty = Math.max(0, this.collisionPenalty - 1.5 * dt);
@@ -1542,16 +1574,17 @@
         return;
       }
 
-      // NORMAL or TIPPING state
+      // NORMAL or TIPPING state using per-level angle limits
+      const limits = this.angleLimits;
       const isCritical =
-        absHeel >= CONFIG.INCLINOMETER.criticalThresholdDeg ||
+        absHeel >= limits.criticalDeg ||
         this.balance.stability <= 22;
 
       if (isCritical) {
         this.tippingTimer += dt;
         this.vesselStatus = "TIPPING";
 
-        if (absHeel >= 54 || this.tippingTimer >= 2.2) {
+        if (absHeel >= limits.capsizeDeg || this.tippingTimer >= 2.2) {
           this.vesselStatus = "CAPSIZED";
           this.vessel.enginePaused = true;
           this.vessel.speed = 0;
@@ -1814,7 +1847,7 @@
       this._renderChartGrid(ctx, w, h);
       this._renderWaveSwells(ctx, w, state.elapsed);
       this._renderShallowReefs(ctx);
-      this._renderSailingRoute(ctx, state.route, state.elapsed);
+      this._renderSailingRoute(ctx, state.route, state.elapsed, state.level);
       this._renderIslands(ctx);
       this._renderRocks(ctx);
       this._renderBuoys(ctx, state.elapsed);
@@ -1913,7 +1946,7 @@
       }
     }
 
-    _renderSailingRoute(ctx, route, elapsed) {
+    _renderSailingRoute(ctx, route, elapsed, level) {
       if (!route || route.samples.length < 2) return;
       const { COLORS } = CONFIG;
       const { samples, leftBoundary, rightBoundary } = route;
@@ -1975,15 +2008,16 @@
       ctx.stroke();
       ctx.setLineDash([]);
 
-      this._renderFrictionZonesOnRoute(ctx, route);
+      this._renderFrictionZonesOnRoute(ctx, route, level);
       this._renderRouteChevrons(ctx, route, elapsed);
       this._renderRouteEndpoints(ctx, route, elapsed);
 
       ctx.restore();
     }
 
-    _renderFrictionZonesOnRoute(ctx, route) {
-      for (const zone of CONFIG.FRICTION_ZONES) {
+    _renderFrictionZonesOnRoute(ctx, route, level) {
+      const zones = (level && level.frictionZones) || [];
+      for (const zone of zones) {
         if (zone.mode !== "ZERO") continue;
         const startDist = zone.start * route.totalLength;
         const endDist = Math.min(1, zone.end) * route.totalLength;
@@ -2777,7 +2811,7 @@
       ctx.translate(cx, cy);
 
       this._renderInclinometerBezel(ctx);
-      this._renderInclinometerScale(ctx);
+      this._renderInclinometerScale(ctx, state.angleLimits);
       this._renderPlumbBob(ctx, state.balance);
       this._renderInclinometerNeedle(ctx, state.heelDeg, state.inclineStatus);
       this._renderInclinometerStatus(ctx, state.inclineStatus, state.elapsed);
@@ -2837,13 +2871,10 @@
       }
     }
 
-    _renderInclinometerScale(ctx) {
-      const {
-        radius,
-        maxAngleDeg,
-        cautionThresholdDeg,
-        criticalThresholdDeg,
-      } = CONFIG.INCLINOMETER;
+    _renderInclinometerScale(ctx, angleLimits) {
+      const { radius, maxAngleDeg } = CONFIG.INCLINOMETER;
+      const cautionThresholdDeg = angleLimits ? angleLimits.cautionDeg : CONFIG.INCLINOMETER.cautionThresholdDeg;
+      const criticalThresholdDeg = angleLimits ? angleLimits.criticalDeg : CONFIG.INCLINOMETER.criticalThresholdDeg;
       const { COLORS } = CONFIG;
       const startAngle = MathUtils.degToRad(90 - maxAngleDeg);
       const endAngle = MathUtils.degToRad(90 + maxAngleDeg);
@@ -3080,34 +3111,36 @@
 
       // Top-left Score, Combo, Time, Progress, Lane & Friction
       const displayScore = Math.round(state.score);
+      const targetScore = state.level.targets.targetScore;
       DrawHelpers.drawText(
         ctx,
-        `SCORE ${String(displayScore).padStart(5, " ")}`,
+        `SCORE ${String(displayScore).padStart(5, " ")} / ${targetScore}`,
         24,
         20,
-        { font: "700 12.5px ui-monospace, SFMono-Regular, Menlo, monospace", color: COLORS.goldLight }
+        { font: "700 12px ui-monospace, SFMono-Regular, Menlo, monospace", color: COLORS.goldLight }
       );
 
       // Combo badge (x1 to x5)
       const comboColor = state.combo >= 4 ? COLORS.goldLight : state.combo >= 2 ? COLORS.seafoam : COLORS.textMuted;
-      DrawHelpers.drawRoundedRect(ctx, 118, 18, 34, 16, 4, {
+      DrawHelpers.drawRoundedRect(ctx, 166, 18, 34, 16, 4, {
         fillStyle: "rgba(5, 13, 26, 0.88)",
         strokeStyle: comboColor,
         lineWidth: 1,
       });
-      DrawHelpers.drawText(ctx, `x${state.combo}`, 135, 26.5, {
+      DrawHelpers.drawText(ctx, `x${state.combo}`, 183, 26.5, {
         font: "700 9.5px ui-monospace, SFMono-Regular, Menlo, monospace",
         color: comboColor,
         align: "center",
         baseline: "middle",
       });
 
+      const timeColor = state.timeRemaining <= 12 ? "#ff7878" : COLORS.textPrimary;
       DrawHelpers.drawText(
         ctx,
-        `TIME  ${MathUtils.formatTime(state.runTimer)}`,
+        `TIME  ${MathUtils.formatTime(state.runTimer)}  (${Math.ceil(state.timeRemaining)}s)`,
         24,
         38,
-        { font: monoFont, color: COLORS.textPrimary }
+        { font: monoFont, color: timeColor }
       );
 
       const pct = Math.round(state.vessel.progress * 100);
@@ -3350,23 +3383,41 @@
       });
     }
 
+    static getLevelCardRects(width) {
+      const cardW = 136;
+      const cardH = 192;
+      const gap = 14;
+      const count = CONFIG.LEVELS.length;
+      const totalW = count * cardW + (count - 1) * gap;
+      const startX = (width - totalW) * 0.5;
+      const cardY = 204;
+
+      return CONFIG.LEVELS.map((_, idx) => ({
+        x: startX + idx * (cardW + gap),
+        y: cardY,
+        w: cardW,
+        h: cardH,
+      }));
+    }
+
     _renderLevelSelectOverlay(ctx, state, width, height) {
       const { COLORS } = CONFIG;
+      const cards = Renderer.getLevelCardRects(width);
 
       ctx.save();
-      ctx.fillStyle = "rgba(4, 10, 20, 0.80)";
+      ctx.fillStyle = "rgba(4, 10, 20, 0.84)";
       ctx.fillRect(0, 0, width, height);
 
-      DrawHelpers.drawText(ctx, "SELECT SEA CHART", width * 0.5, 146, {
+      DrawHelpers.drawText(ctx, "SELECT SEA CHART", width * 0.5, 134, {
         font: "700 20px 'Palatino Linotype', 'Book Antiqua', Palatino, Georgia, serif",
         color: COLORS.goldLight,
         align: "center",
       });
       DrawHelpers.drawText(
         ctx,
-        "Choose a route difficulty to embark",
+        "Choose one of five charted passages to embark",
         width * 0.5,
-        176,
+        164,
         {
           font: "500 12px system-ui",
           color: COLORS.textMuted,
@@ -3374,15 +3425,8 @@
         }
       );
 
-      const cardW = 190;
-      const cardH = 166;
-      const gap = 22;
-      const totalW = CONFIG.LEVELS.length * cardW + (CONFIG.LEVELS.length - 1) * gap;
-      const startX = (width - totalW) * 0.5;
-      const cardY = 218;
-
       CONFIG.LEVELS.forEach((lvl, idx) => {
-        const cx = startX + idx * (cardW + gap);
+        const { x: cx, y: cardY, w: cardW, h: cardH } = cards[idx];
         const isCurrent = idx === state.currentLevelIndex;
         const rec = state.levelRecords[idx] || { bestScore: 0, bestStars: 0 };
 
@@ -3394,29 +3438,41 @@
           lineWidth: isCurrent ? 2 : 1.2,
         });
 
-        DrawHelpers.drawText(ctx, `CHART ${idx + 1}`, cx + cardW * 0.5, cardY + 20, {
-          font: "700 10px ui-monospace, SFMono-Regular, Menlo, monospace",
+        DrawHelpers.drawText(ctx, lvl.chartCode || `CHART 0${idx + 1}`, cx + cardW * 0.5, cardY + 18, {
+          font: "700 9.5px ui-monospace, SFMono-Regular, Menlo, monospace",
           color: COLORS.seafoam,
           align: "center",
         });
 
-        DrawHelpers.drawText(ctx, lvl.name, cx + cardW * 0.5, cardY + 42, {
-          font: "700 13px 'Palatino Linotype', 'Book Antiqua', Palatino, Georgia, serif",
+        DrawHelpers.drawText(ctx, lvl.name.replace(/^Chart 05:\s*/i, ""), cx + cardW * 0.5, cardY + 38, {
+          font: "700 11.5px 'Palatino Linotype', 'Book Antiqua', Palatino, Georgia, serif",
           color: COLORS.goldLight,
           align: "center",
         });
 
-        DrawHelpers.drawText(ctx, lvl.subtitle, cx + cardW * 0.5, cardY + 64, {
-          font: "500 10.5px system-ui",
-          color: COLORS.textMuted,
+        DrawHelpers.drawText(ctx, lvl.difficulty.label, cx + cardW * 0.5, cardY + 58, {
+          font: "700 9px ui-monospace, SFMono-Regular, Menlo, monospace",
+          color: lvl.difficulty.color,
           align: "center",
         });
 
+        DrawHelpers.drawText(
+          ctx,
+          `W ${lvl.routeHalfWidth * 2}px • ${lvl.timeLimitSec}s • ±${lvl.angleLimits.criticalDeg}°`,
+          cx + cardW * 0.5,
+          cardY + 78,
+          {
+            font: "600 8.5px ui-monospace, SFMono-Regular, Menlo, monospace",
+            color: COLORS.textMuted,
+            align: "center",
+          }
+        );
+
         // Earned stars
         for (let s = 0; s < 3; s++) {
-          const sx = cx + cardW * 0.5 + (s - 1) * 22;
-          DrawHelpers.drawText(ctx, "★", sx, cardY + 96, {
-            font: "700 18px system-ui",
+          const sx = cx + cardW * 0.5 + (s - 1) * 20;
+          DrawHelpers.drawText(ctx, "★", sx, cardY + 108, {
+            font: "700 17px system-ui",
             color:
               s < rec.bestStars
                 ? COLORS.goldLight
@@ -3428,22 +3484,22 @@
 
         DrawHelpers.drawText(
           ctx,
-          rec.bestScore > 0 ? `BEST ${rec.bestScore}` : "NOT SAILED",
+          rec.bestScore > 0 ? `BEST ${rec.bestScore}` : `TARGET ${lvl.targets.targetScore}`,
           cx + cardW * 0.5,
-          cardY + 122,
+          cardY + 134,
           {
-            font: "600 10px ui-monospace, SFMono-Regular, Menlo, monospace",
+            font: "600 9.5px ui-monospace, SFMono-Regular, Menlo, monospace",
             color: rec.bestScore > 0 ? COLORS.textPrimary : COLORS.textMuted,
             align: "center",
           }
         );
 
-        DrawHelpers.drawRoundedRect(ctx, cx + 32, cardY + 136, cardW - 64, 20, 4, {
+        DrawHelpers.drawRoundedRect(ctx, cx + 18, cardY + 154, cardW - 36, 22, 4, {
           fillStyle: "rgba(79, 209, 197, 0.14)",
           strokeStyle: COLORS.seafoam,
           lineWidth: 1,
         });
-        DrawHelpers.drawText(ctx, `SAIL [${idx + 1}]`, cx + cardW * 0.5, cardY + 146.5, {
+        DrawHelpers.drawText(ctx, `SAIL [${idx + 1}]`, cx + cardW * 0.5, cardY + 165.5, {
           font: "700 9.5px ui-monospace, SFMono-Regular, Menlo, monospace",
           color: COLORS.seafoam,
           align: "center",
