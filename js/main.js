@@ -9,9 +9,26 @@
     LOGICAL_HEIGHT: 600,
     MAX_DT: 0.05,
     COLORS: {
-      bgTop: "#061020",
-      bgBottom: "#0a1930",
-      gridLine: "rgba(96, 140, 196, 0.10)",
+      bgTop: "#040d1b",
+      bgMid: "#07162c",
+      bgBottom: "#091d38",
+      gridLine: "rgba(96, 140, 196, 0.09)",
+      gridMajor: "rgba(126, 174, 232, 0.16)",
+      chartBorder: "rgba(79, 209, 197, 0.20)",
+      bathymetryDeep: "rgba(44, 118, 178, 0.14)",
+      bathymetryMid: "rgba(56, 152, 204, 0.18)",
+      bathymetryShallow: "rgba(79, 209, 197, 0.22)",
+      reefFill: "rgba(56, 189, 178, 0.13)",
+      reefStroke: "rgba(79, 209, 197, 0.34)",
+      coastHalo: "rgba(79, 209, 197, 0.16)",
+      coastSand: "#b99e74",
+      islandFill: "#1a332b",
+      islandRidge: "#24473b",
+      rockDark: "#243242",
+      rockHighlight: "#475f7a",
+      rockFoam: "rgba(196, 226, 245, 0.20)",
+      buoyRed: "#e85a5a",
+      buoyGreen: "#38e8b0",
       compassRing: "#1f3b64",
       compassFill: "rgba(7, 18, 36, 0.88)",
       tickMinor: "rgba(160, 190, 224, 0.40)",
@@ -37,6 +54,223 @@
       radius: 92,
       maxAngleDeg: 45,
     },
+  });
+
+  /**
+   * Nautical chart geography kept strictly inside the safe 800x600 area.
+   */
+  const CHART_DATA = Object.freeze({
+    bathymetry: [
+      // Deep central channel basin
+      {
+        level: "deep",
+        points: [
+          [220, 65],
+          [380, 46],
+          [565, 68],
+          [630, 190],
+          [612, 355],
+          [555, 515],
+          [395, 548],
+          [235, 512],
+          [175, 360],
+          [190, 185],
+        ],
+      },
+      // Northwest shelf contour
+      {
+        level: "mid",
+        points: [
+          [28, 92],
+          [140, 82],
+          [214, 145],
+          [206, 255],
+          [130, 286],
+          [38, 252],
+        ],
+      },
+      // Northeast shelf contour
+      {
+        level: "mid",
+        points: [
+          [585, 76],
+          [745, 72],
+          [778, 175],
+          [750, 274],
+          [635, 280],
+          [572, 185],
+        ],
+      },
+      // Southwest shelf contour
+      {
+        level: "mid",
+        points: [
+          [26, 330],
+          [165, 318],
+          [226, 405],
+          [210, 535],
+          [90, 560],
+          [24, 485],
+        ],
+      },
+      // Southeast shelf contour
+      {
+        level: "mid",
+        points: [
+          [588, 326],
+          [748, 320],
+          [776, 430],
+          [744, 546],
+          [608, 542],
+          [565, 435],
+        ],
+      },
+    ],
+    reefs: [
+      // NW shallow reef
+      [
+        [44, 114],
+        [135, 102],
+        [182, 152],
+        [176, 218],
+        [118, 246],
+        [52, 214],
+      ],
+      // NE shoal reef
+      [
+        [612, 112],
+        [726, 98],
+        [762, 172],
+        [722, 236],
+        [626, 244],
+        [594, 182],
+      ],
+      // SW coral/rock reef
+      [
+        [48, 368],
+        [146, 354],
+        [192, 412],
+        [172, 498],
+        [82, 518],
+        [42, 456],
+      ],
+      // SE lagoon reef
+      [
+        [612, 356],
+        [724, 348],
+        [758, 428],
+        [720, 502],
+        [622, 496],
+        [592, 422],
+      ],
+    ],
+    islands: [
+      // NW main island
+      {
+        coast: [
+          [60, 128],
+          [116, 116],
+          [154, 148],
+          [148, 194],
+          [104, 212],
+          [62, 188],
+        ],
+        ridge: [
+          [82, 146],
+          [116, 140],
+          [130, 166],
+          [108, 186],
+          [80, 174],
+        ],
+      },
+      // NW small islet
+      {
+        coast: [
+          [152, 216],
+          [184, 212],
+          [194, 236],
+          [170, 250],
+          [148, 234],
+        ],
+        ridge: [
+          [164, 224],
+          [178, 224],
+          [176, 238],
+          [162, 236],
+        ],
+      },
+      // NE headland island
+      {
+        coast: [
+          [644, 116],
+          [718, 108],
+          [748, 152],
+          [732, 198],
+          [672, 206],
+          [636, 164],
+        ],
+        ridge: [
+          [668, 134],
+          [710, 132],
+          [722, 164],
+          [688, 180],
+          [658, 160],
+        ],
+      },
+      // SW rocky island
+      {
+        coast: [
+          [68, 408],
+          [124, 396],
+          [150, 434],
+          [132, 476],
+          [80, 482],
+          [56, 444],
+        ],
+        ridge: [
+          [84, 422],
+          [118, 418],
+          [126, 446],
+          [98, 460],
+          [78, 442],
+        ],
+      },
+      // SE main island
+      {
+        coast: [
+          [634, 374],
+          [706, 366],
+          [740, 412],
+          [724, 466],
+          [660, 476],
+          [624, 430],
+        ],
+        ridge: [
+          [658, 394],
+          [700, 392],
+          [712, 428],
+          [678, 448],
+          [648, 424],
+        ],
+      },
+    ],
+    rocks: [
+      { x: 184, y: 122, r: 9, foam: true },
+      { x: 196, y: 132, r: 6, foam: false },
+      { x: 604, y: 224, r: 8, foam: true },
+      { x: 616, y: 236, r: 5, foam: false },
+      { x: 174, y: 376, r: 8, foam: true },
+      { x: 186, y: 388, r: 5, foam: false },
+      { x: 158, y: 504, r: 7, foam: true },
+      { x: 604, y: 472, r: 9, foam: true },
+      { x: 744, y: 358, r: 6, foam: true },
+    ],
+    buoys: [
+      { x: 214, y: 178, kind: "port", label: "P-1", phase: 0.2 },
+      { x: 586, y: 162, kind: "stbd", label: "S-2", phase: 1.4 },
+      { x: 212, y: 422, kind: "port", label: "P-3", phase: 2.3 },
+      { x: 588, y: 404, kind: "stbd", label: "S-4", phase: 3.1 },
+    ],
   });
 
   /**
@@ -417,6 +651,42 @@
       }
     },
 
+    drawSmoothClosedPath(
+      ctx,
+      points,
+      { fillStyle, strokeStyle, lineWidth = 1, dash = null } = {}
+    ) {
+      const len = points.length;
+      if (len < 3) return;
+
+      ctx.save();
+      ctx.beginPath();
+      const startMidX = (points[len - 1][0] + points[0][0]) * 0.5;
+      const startMidY = (points[len - 1][1] + points[0][1]) * 0.5;
+      ctx.moveTo(startMidX, startMidY);
+
+      for (let i = 0; i < len; i++) {
+        const curr = points[i];
+        const next = points[(i + 1) % len];
+        const midX = (curr[0] + next[0]) * 0.5;
+        const midY = (curr[1] + next[1]) * 0.5;
+        ctx.quadraticCurveTo(curr[0], curr[1], midX, midY);
+      }
+      ctx.closePath();
+
+      if (fillStyle) {
+        ctx.fillStyle = fillStyle;
+        ctx.fill();
+      }
+      if (strokeStyle) {
+        if (dash) ctx.setLineDash(dash);
+        ctx.lineWidth = lineWidth;
+        ctx.strokeStyle = strokeStyle;
+        ctx.stroke();
+      }
+      ctx.restore();
+    },
+
     drawText(
       ctx,
       text,
@@ -465,32 +735,214 @@
     }
 
     _renderBackground(ctx, state) {
-      const { LOGICAL_WIDTH: w, LOGICAL_HEIGHT: h, COLORS } = CONFIG;
+      const { LOGICAL_WIDTH: w, LOGICAL_HEIGHT: h } = CONFIG;
 
-      const grad = ctx.createLinearGradient(0, 0, 0, h);
-      grad.addColorStop(0, COLORS.bgTop);
-      grad.addColorStop(1, COLORS.bgBottom);
-      ctx.fillStyle = grad;
-      ctx.fillRect(0, 0, w, h);
+      // Clip all chart artwork strictly inside the safe 800x600 logical area
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, w, h);
+      ctx.clip();
 
-      this._renderChartGrid(ctx, w, h, COLORS.gridLine);
+      this._renderDeepWater(ctx, w, h);
+      this._renderBathymetricContours(ctx);
+      this._renderChartGrid(ctx, w, h);
       this._renderWaveSwells(ctx, w, state.elapsed);
+      this._renderShallowReefs(ctx);
+      this._renderIslands(ctx);
+      this._renderRocks(ctx);
+      this._renderBuoys(ctx, state.elapsed);
+
+      ctx.restore();
     }
 
-    _renderChartGrid(ctx, width, height, color) {
+    _renderDeepWater(ctx, width, height) {
+      const { COLORS } = CONFIG;
+      const grad = ctx.createRadialGradient(
+        width * 0.5,
+        height * 0.45,
+        40,
+        width * 0.5,
+        height * 0.5,
+        width * 0.72
+      );
+      grad.addColorStop(0, COLORS.bgBottom);
+      grad.addColorStop(0.55, COLORS.bgMid);
+      grad.addColorStop(1, COLORS.bgTop);
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, width, height);
+    }
+
+    _renderChartGrid(ctx, width, height) {
+      const { COLORS } = CONFIG;
       const step = 40;
-      ctx.strokeStyle = color;
+
+      // Minor grid lines
+      ctx.strokeStyle = COLORS.gridLine;
       ctx.lineWidth = 1;
       ctx.beginPath();
       for (let x = step; x < width; x += step) {
+        if (x % 160 === 0) continue;
         ctx.moveTo(x, 0);
         ctx.lineTo(x, height);
       }
       for (let y = step; y < height; y += step) {
+        if (y % 120 === 0) continue;
         ctx.moveTo(0, y);
         ctx.lineTo(width, y);
       }
       ctx.stroke();
+
+      // Major chart graticule lines
+      ctx.strokeStyle = COLORS.gridMajor;
+      ctx.beginPath();
+      for (let x = 160; x < width; x += 160) {
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, height);
+      }
+      for (let y = 120; y < height; y += 120) {
+        ctx.moveTo(0, y);
+        ctx.lineTo(width, y);
+      }
+      ctx.stroke();
+
+      // Safe-area chart frame border
+      const inset = 10;
+      ctx.strokeStyle = COLORS.chartBorder;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(inset, inset, width - inset * 2, height - inset * 2);
+    }
+
+    _renderBathymetricContours(ctx) {
+      const { COLORS } = CONFIG;
+      for (const contour of CHART_DATA.bathymetry) {
+        const strokeStyle =
+          contour.level === "deep"
+            ? COLORS.bathymetryDeep
+            : COLORS.bathymetryMid;
+        DrawHelpers.drawSmoothClosedPath(ctx, contour.points, {
+          strokeStyle,
+          lineWidth: 1.25,
+          dash: contour.level === "deep" ? [8, 6] : null,
+        });
+      }
+    }
+
+    _renderShallowReefs(ctx) {
+      const { COLORS } = CONFIG;
+      for (const reefPoints of CHART_DATA.reefs) {
+        DrawHelpers.drawSmoothClosedPath(ctx, reefPoints, {
+          fillStyle: COLORS.reefFill,
+          strokeStyle: COLORS.reefStroke,
+          lineWidth: 1.25,
+          dash: [4, 4],
+        });
+      }
+    }
+
+    _renderIslands(ctx) {
+      const { COLORS } = CONFIG;
+      for (const island of CHART_DATA.islands) {
+        // Shallow water coastline halo
+        DrawHelpers.drawSmoothClosedPath(ctx, island.coast, {
+          strokeStyle: COLORS.coastHalo,
+          lineWidth: 8,
+        });
+
+        // Natural coastline & terrain fill
+        DrawHelpers.drawSmoothClosedPath(ctx, island.coast, {
+          fillStyle: COLORS.islandFill,
+          strokeStyle: COLORS.coastSand,
+          lineWidth: 2.2,
+        });
+
+        // Inner elevation contour
+        DrawHelpers.drawSmoothClosedPath(ctx, island.ridge, {
+          fillStyle: COLORS.islandRidge,
+          strokeStyle: "rgba(185, 158, 116, 0.24)",
+          lineWidth: 1,
+        });
+      }
+    }
+
+    _renderRocks(ctx) {
+      const { COLORS } = CONFIG;
+      for (const rock of CHART_DATA.rocks) {
+        if (rock.foam) {
+          DrawHelpers.drawCircle(ctx, rock.x, rock.y, rock.r + 4, {
+            strokeStyle: COLORS.rockFoam,
+            lineWidth: 1.2,
+          });
+        }
+
+        const r = rock.r;
+        const craggyPoints = [
+          [rock.x - r * 0.9, rock.y - r * 0.2],
+          [rock.x - r * 0.3, rock.y - r * 0.85],
+          [rock.x + r * 0.6, rock.y - r * 0.7],
+          [rock.x + r * 0.95, rock.y + r * 0.1],
+          [rock.x + r * 0.35, rock.y + r * 0.85],
+          [rock.x - r * 0.6, rock.y + r * 0.7],
+        ];
+        DrawHelpers.drawPolygon(ctx, craggyPoints, {
+          fillStyle: COLORS.rockDark,
+          strokeStyle: COLORS.rockHighlight,
+          lineWidth: 1.2,
+        });
+      }
+    }
+
+    _renderBuoys(ctx, elapsed) {
+      const { COLORS } = CONFIG;
+      for (const buoy of CHART_DATA.buoys) {
+        const bobY = Math.sin(elapsed * 2.1 + buoy.phase) * 1.6;
+        const pulse = 0.5 + 0.5 * Math.sin(elapsed * 3.4 + buoy.phase);
+        const color =
+          buoy.kind === "port" ? COLORS.buoyRed : COLORS.buoyGreen;
+        const bx = buoy.x;
+        const by = buoy.y + bobY;
+
+        // Waterline ring
+        DrawHelpers.drawCircle(ctx, bx, by + 2, 10, {
+          strokeStyle: "rgba(196, 226, 245, 0.22)",
+          lineWidth: 1,
+        });
+
+        // Beacon glow
+        DrawHelpers.drawCircle(ctx, bx, by - 5, 6 + pulse * 4, {
+          fillStyle:
+            buoy.kind === "port"
+              ? `rgba(232, 90, 90, ${(0.12 + pulse * 0.18).toFixed(2)})`
+              : `rgba(56, 232, 176, ${(0.12 + pulse * 0.18).toFixed(2)})`,
+        });
+
+        // Buoy body
+        DrawHelpers.drawPolygon(
+          ctx,
+          [
+            [bx, by - 9],
+            [bx + 5, by + 3],
+            [bx - 5, by + 3],
+          ],
+          {
+            fillStyle: color,
+            strokeStyle: COLORS.bgTop,
+            lineWidth: 1,
+          }
+        );
+
+        // Beacon light
+        DrawHelpers.drawCircle(ctx, bx, by - 8, 2.2, {
+          fillStyle: "#ffffff",
+        });
+
+        // Chart buoy label
+        DrawHelpers.drawText(ctx, buoy.label, bx, by + 13, {
+          font: "600 9px ui-monospace, SFMono-Regular, Menlo, monospace",
+          color: COLORS.textMuted,
+          align: "center",
+          baseline: "top",
+        });
+      }
     }
 
     _renderWaveSwells(ctx, width, elapsed) {
