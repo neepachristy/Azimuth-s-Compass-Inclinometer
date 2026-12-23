@@ -694,14 +694,34 @@
       this.elapsed = 0;
       this.headingDeg = 0;
       this.headingVelocity = 0;
-      this.targetBearingDeg = 42;
+      this.routeDistance = 0;
+      this.vesselSpeed = 28;
+      this.vesselPos = this.route.sampleAtDistance(0);
+      this.targetBearingDeg = this._bearingFromTangent(this.vesselPos);
       this.heelDeg = 0;
       this.targetHeelDeg = 0;
       this.heelTrimDeg = 0;
       this.heelVelocity = 0;
+      this.plumbAngleDeg = 0;
+      this.plumbVelocity = 0;
+      this.balance = {
+        lateralG: 0,
+        verticalG: 1,
+        rightingMoment: 1,
+        stability: 100,
+        bobX: 0,
+        bobY: 1,
+      };
       this.inclineStatus = this.computeInclineStatus(0);
       this.seaState = 1.0;
       this.motes = this._createMotes(CONFIG.MOTE_COUNT);
+    }
+
+    _bearingFromTangent(sample) {
+      if (!sample) return 0;
+      return MathUtils.normalizeDeg(
+        MathUtils.radToDeg(Math.atan2(sample.tx, -sample.ty))
+      );
     }
 
     computeInclineStatus(heelDeg) {
@@ -812,13 +832,32 @@
         return;
       }
 
-      // Gentle ocean swell + rudder-induced heel
+      // Advance vessel along the Catmull-Rom sailing route
+      this.routeDistance += this.vesselSpeed * dt;
+      if (this.routeDistance > this.route.totalLength) {
+        this.routeDistance -= this.route.totalLength;
+      }
+      this.vesselPos = this.route.sampleAtDistance(this.routeDistance);
+      const courseBearingDeg = this._bearingFromTangent(this.vesselPos);
+      this.targetBearingDeg = courseBearingDeg;
+
+      // Connect vessel movement & course misalignment to heel angle
+      const courseErrorDeg = MathUtils.shortestAngleDiffDeg(
+        this.headingDeg,
+        courseBearingDeg
+      );
+      const courseHeel =
+        Math.sin(MathUtils.degToRad(courseErrorDeg)) *
+        (this.vesselSpeed / 28) *
+        9.5;
+
+      // Gentle ocean swell + rudder-induced heel + vessel movement lateral load
       const swell =
         Math.sin(this.elapsed * 1.45) * 4.5 +
         Math.sin(this.elapsed * 0.62 + 1.1) * 2.5;
       const rudderHeel = MathUtils.clamp(this.headingVelocity * 0.14, -22, 22);
       this.targetHeelDeg = MathUtils.clamp(
-        swell * this.seaState + rudderHeel + this.heelTrimDeg,
+        swell * this.seaState + rudderHeel + courseHeel + this.heelTrimDeg,
         -CONFIG.INCLINOMETER.maxAngleDeg,
         CONFIG.INCLINOMETER.maxAngleDeg
       );
@@ -833,7 +872,50 @@
         CONFIG.INCLINOMETER.maxAngleDeg
       );
 
+      this._updateBalanceSystem(dt);
       this.inclineStatus = this.computeInclineStatus(this.heelDeg);
+    }
+
+    _updateBalanceSystem(dt) {
+      const heelRad = MathUtils.degToRad(this.heelDeg);
+      const lateralG = Math.sin(heelRad);
+      const verticalG = Math.cos(heelRad);
+
+      // Plumb bob pendulum physics in vessel-local frame
+      const targetPlumbDeg = -this.heelDeg;
+      const plumbDiffRad = MathUtils.degToRad(targetPlumbDeg - this.plumbAngleDeg);
+      const plumbTorque = 26.0 * Math.sin(plumbDiffRad) * verticalG - this.heelVelocity * 0.22;
+      this.plumbVelocity += MathUtils.radToDeg(plumbTorque) * dt;
+      this.plumbVelocity *= Math.exp(-5.6 * dt);
+      this.plumbAngleDeg = MathUtils.clamp(
+        this.plumbAngleDeg + this.plumbVelocity * dt,
+        -70,
+        70
+      );
+
+      const plumbRad = MathUtils.degToRad(this.plumbAngleDeg);
+      const bobX = Math.sin(plumbRad);
+      const bobY = Math.cos(plumbRad);
+
+      // Trigonometric stability score from 0 to 100
+      const maxSin = Math.sin(MathUtils.degToRad(CONFIG.INCLINOMETER.maxAngleDeg));
+      const sinImbalance = Math.abs(lateralG) / maxSin;
+      const motionPenalty = MathUtils.clamp(
+        Math.abs(this.heelVelocity) * 0.0035 + Math.abs(this.plumbVelocity) * 0.0015,
+        0,
+        0.2
+      );
+      const rawStability =
+        100 * (0.45 * verticalG + 0.55 * (1 - sinImbalance) - motionPenalty);
+
+      this.balance = {
+        lateralG,
+        verticalG,
+        rightingMoment: verticalG * (1 - sinImbalance * 0.5),
+        stability: MathUtils.clamp(rawStability, 0, 100),
+        bobX,
+        bobY,
+      };
     }
   }
 
@@ -1041,6 +1123,7 @@
       this._renderIslands(ctx);
       this._renderRocks(ctx);
       this._renderBuoys(ctx, state.elapsed);
+      this._renderVesselOnRoute(ctx, state);
       this._renderRouteLabels(ctx, state.route);
       this._renderFloatingMotes(ctx, state);
       this._renderAtmosphericVignette(ctx, w, h);
@@ -1383,6 +1466,48 @@
           lineWidth: 1.2,
         });
       }
+    }
+
+    _renderVesselOnRoute(ctx, state) {
+      const pos = state.vesselPos;
+      if (!pos) return;
+      const { COLORS } = CONFIG;
+
+      ctx.save();
+      ctx.translate(pos.x, pos.y);
+      ctx.rotate(MathUtils.degToRad(state.headingDeg));
+
+      // Subtle V-shaped wake behind stern
+      ctx.strokeStyle = "rgba(165, 243, 235, 0.28)";
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(-2, 8);
+      ctx.lineTo(-7, 19);
+      ctx.moveTo(2, 8);
+      ctx.lineTo(7, 19);
+      ctx.stroke();
+
+      // Vessel hull silhouette
+      DrawHelpers.drawPolygon(
+        ctx,
+        [
+          [0, -10],
+          [5, 2],
+          [3.5, 8],
+          [-3.5, 8],
+          [-5, 2],
+        ],
+        {
+          fillStyle: COLORS.goldLight,
+          strokeStyle: COLORS.bgTop,
+          lineWidth: 1.2,
+        }
+      );
+
+      // Bow indicator dot
+      DrawHelpers.drawCircle(ctx, 0, -4, 1.6, { fillStyle: state.inclineStatus.color });
+
+      ctx.restore();
     }
 
     _renderBuoys(ctx, elapsed) {
@@ -1761,6 +1886,7 @@
 
       this._renderInclinometerBezel(ctx);
       this._renderInclinometerScale(ctx);
+      this._renderPlumbBob(ctx, state.balance);
       this._renderInclinometerNeedle(ctx, state.heelDeg, state.inclineStatus);
       this._renderInclinometerStatus(ctx, state.inclineStatus, state.elapsed);
 
@@ -1931,6 +2057,45 @@
       });
     }
 
+    _renderPlumbBob(ctx, balance) {
+      if (!balance) return;
+      const { radius } = CONFIG.INCLINOMETER;
+      const { COLORS } = CONFIG;
+      const lineLen = radius - 28;
+      const bx = balance.bobX * lineLen;
+      const by = balance.bobY * lineLen;
+
+      // Plumb line from center pivot to suspended bob
+      DrawHelpers.drawLine(
+        ctx,
+        0,
+        0,
+        bx,
+        by,
+        "rgba(230, 240, 250, 0.50)",
+        1.1
+      );
+
+      // Conical brass plumb bob weight
+      ctx.save();
+      ctx.translate(bx, by);
+      ctx.rotate(-Math.atan2(balance.bobX, balance.bobY));
+      DrawHelpers.drawPolygon(
+        ctx,
+        [
+          [-3.5, -2],
+          [3.5, -2],
+          [0, 6],
+        ],
+        {
+          fillStyle: COLORS.goldMid,
+          strokeStyle: COLORS.goldLight,
+          lineWidth: 0.9,
+        }
+      );
+      ctx.restore();
+    }
+
     _renderInclinometerNeedle(ctx, heelDeg, status) {
       const { radius } = CONFIG.INCLINOMETER;
       const { COLORS } = CONFIG;
@@ -2066,6 +2231,34 @@
         color: status.color,
         align: "right",
         baseline: "middle",
+      });
+
+      // Stability 0-100 readout and bar
+      const stability = Math.round(state.balance ? state.balance.stability : 100);
+      DrawHelpers.drawText(
+        ctx,
+        `STAB ${String(stability).padStart(3, " ")} / 100`,
+        w - 24,
+        68,
+        {
+          font: "600 10.5px ui-monospace, SFMono-Regular, Menlo, monospace",
+          color: COLORS.textPrimary,
+          align: "right",
+        }
+      );
+
+      const barW = 74;
+      const barH = 5;
+      const barX = w - 24 - barW;
+      const barY = 84;
+      DrawHelpers.drawRoundedRect(ctx, barX, barY, barW, barH, 2.5, {
+        fillStyle: "rgba(18, 36, 62, 0.9)",
+        strokeStyle: "rgba(127, 151, 184, 0.35)",
+        lineWidth: 0.8,
+      });
+      const fillW = Math.max(2, (barW - 2) * (stability / 100));
+      DrawHelpers.drawRoundedRect(ctx, barX + 1, barY + 1, fillW, barH - 2, 2, {
+        fillStyle: status.color,
       });
 
       // Bottom control hint bar
