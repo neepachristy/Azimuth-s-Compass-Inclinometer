@@ -329,6 +329,13 @@
       { text: "NORTH PASS", x: 398, y: 78, angleDeg: 0 },
       { text: "EAST CHANNEL", x: 650, y: 316, angleDeg: 74 },
     ],
+    routeHazards: [
+      { fraction: 0.14, laneOffset: 0, radius: 8.5, label: "SHOAL" },
+      { fraction: 0.31, laneOffset: -12, radius: 8.5, label: "ROCK" },
+      { fraction: 0.48, laneOffset: 12, radius: 9.0, label: "REEF" },
+      { fraction: 0.67, laneOffset: 0, radius: 8.5, label: "SHOAL" },
+      { fraction: 0.84, laneOffset: -12, radius: 8.5, label: "ROCK" },
+    ],
   });
 
   /**
@@ -926,6 +933,13 @@
       this.activeFriction = this.getActiveFriction();
       this.plumbAngleDeg = 0;
       this.plumbVelocity = 0;
+      this.hazards = this._buildRouteHazards();
+      this.collisionMarkers = [];
+      this.collisionPenalty = 0;
+      this.collisionFlashTimer = 0;
+      this.vesselStatus = "NORMAL"; // NORMAL | TIPPING | CAPSIZED | RECOVERING
+      this.tippingTimer = 0;
+      this.recoveryProgress = 0;
       this.balance = {
         lateralG: 0,
         verticalG: 1,
@@ -937,6 +951,25 @@
       this.inclineStatus = this.computeInclineStatus(0);
       this.seaState = 1.0;
       this.motes = this._createMotes(CONFIG.MOTE_COUNT);
+    }
+
+    _buildRouteHazards() {
+      const hazards = [];
+      for (const h of CHART_DATA.routeHazards) {
+        const sample = this.route.sampleAtDistance(
+          h.fraction * this.route.totalLength
+        );
+        if (!sample) continue;
+        hazards.push({
+          x: sample.x + sample.nx * h.laneOffset,
+          y: sample.y + sample.ny * h.laneOffset,
+          radius: h.radius,
+          label: h.label,
+          cooldown: 0,
+          hitCount: 0,
+        });
+      }
+      return hazards;
     }
 
     getAutoFrictionMode(progress) {
@@ -1038,12 +1071,17 @@
       if (input.consumePress("KeyE")) {
         this.vessel.selectLane(1);
       }
-      if (input.consumePress("KeyC")) {
+      const centerPressed = input.consumePress("KeyC");
+      if (centerPressed) {
         this.heelTrimDeg = 0;
         this.cargoOffset = 0;
         this.heelVelocity = 0;
         this.plumbVelocity = 0;
         this.vessel.setLane(1);
+        if (this.vesselStatus === "CAPSIZED" || this.vesselStatus === "TIPPING") {
+          this.vesselStatus = "RECOVERING";
+          this.recoveryProgress = 0;
+        }
       }
       if (input.consumePress("KeyF")) {
         const current = this.getActiveFriction().mode;
@@ -1101,7 +1139,11 @@
       );
 
       // Update cargo vessel physics along the Catmull-Rom route with active friction
-      this.vessel.update(dt, this.activeFriction);
+      if (this.vesselStatus === "CAPSIZED") {
+        this.vessel.speed = 0;
+      } else {
+        this.vessel.update(dt, this.activeFriction);
+      }
       this.activeFriction = this.getActiveFriction();
       const courseBearingDeg = this.vessel.headingDeg;
       this.targetBearingDeg = courseBearingDeg;
@@ -1164,8 +1206,126 @@
         );
       }
 
+      this._checkHazardCollisions(dt);
       this._updateBalanceSystem(dt);
+      this._updateTippingAndRecovery(dt);
       this.inclineStatus = this.computeInclineStatus(this.heelDeg);
+    }
+
+    _checkHazardCollisions(dt) {
+      if (this.collisionFlashTimer > 0) {
+        this.collisionFlashTimer = Math.max(0, this.collisionFlashTimer - dt);
+      }
+
+      // Decay collision stability penalty when inclination is STABLE
+      if (Math.abs(this.heelDeg) < CONFIG.INCLINOMETER.cautionThresholdDeg) {
+        this.collisionPenalty = Math.max(0, this.collisionPenalty - 6.5 * dt);
+      } else {
+        this.collisionPenalty = Math.max(0, this.collisionPenalty - 1.5 * dt);
+      }
+
+      // Update active pulsing collision markers
+      for (let i = this.collisionMarkers.length - 1; i >= 0; i--) {
+        const m = this.collisionMarkers[i];
+        m.life += dt;
+        if (m.life >= m.maxLife) {
+          this.collisionMarkers.splice(i, 1);
+        }
+      }
+
+      const hullRadius = 9.5;
+      const vx = this.vessel.position.x;
+      const vy = this.vessel.position.y;
+
+      for (const h of this.hazards) {
+        if (h.cooldown > 0) {
+          h.cooldown = Math.max(0, h.cooldown - dt);
+          continue;
+        }
+        const dx = vx - h.x;
+        const dy = vy - h.y;
+        const dist = Math.hypot(dx, dy);
+
+        if (dist < hullRadius + h.radius) {
+          h.cooldown = 1.8;
+          h.hitCount += 1;
+
+          // Determine lateral impact side relative to vessel normal
+          const sideDot =
+            dx * this.vessel.normal.x + dy * this.vessel.normal.y;
+          const impactSign = sideDot >= 0 ? 1 : -1;
+
+          // Collision impulse affects inclination, plumb bob, speed, and stability
+          this.heelVelocity += impactSign * 95;
+          this.heelTrimDeg = MathUtils.clamp(
+            this.heelTrimDeg + impactSign * 14,
+            -55,
+            55
+          );
+          this.plumbVelocity -= impactSign * 110;
+          this.vessel.speed *= 0.42;
+          this.collisionPenalty = MathUtils.clamp(
+            this.collisionPenalty + 24,
+            0,
+            65
+          );
+          this.collisionFlashTimer = 1.25;
+
+          this.collisionMarkers.push({
+            x: (vx + h.x) * 0.5,
+            y: (vy + h.y) * 0.5,
+            life: 0,
+            maxLife: 1.6,
+          });
+        }
+      }
+    }
+
+    _updateTippingAndRecovery(dt) {
+      const absHeel = Math.abs(this.heelDeg);
+
+      if (this.vesselStatus === "CAPSIZED") {
+        // Automatic gentle recovery if user trims back below 22°
+        if (absHeel < 22) {
+          this.vesselStatus = "RECOVERING";
+          this.recoveryProgress = 0;
+        }
+        return;
+      }
+
+      if (this.vesselStatus === "RECOVERING") {
+        this.recoveryProgress = Math.min(1, this.recoveryProgress + dt / 1.35);
+        this.heelTrimDeg *= Math.exp(-4.0 * dt);
+        this.collisionPenalty = Math.max(0, this.collisionPenalty - 28 * dt);
+        this.tippingTimer = 0;
+
+        if (this.recoveryProgress >= 1) {
+          this.vesselStatus = "NORMAL";
+          this.recoveryProgress = 0;
+          this.vessel.enginePaused = false;
+        }
+        return;
+      }
+
+      // NORMAL or TIPPING state
+      const isCritical =
+        absHeel >= CONFIG.INCLINOMETER.criticalThresholdDeg ||
+        this.balance.stability <= 22;
+
+      if (isCritical) {
+        this.tippingTimer += dt;
+        this.vesselStatus = "TIPPING";
+
+        if (absHeel >= 54 || this.tippingTimer >= 2.2) {
+          this.vesselStatus = "CAPSIZED";
+          this.vessel.enginePaused = true;
+          this.vessel.speed = 0;
+          this.balance.stability = 0;
+        }
+      } else {
+        this.tippingTimer = Math.max(0, this.tippingTimer - dt * 1.5);
+        this.vesselStatus = "NORMAL";
+      }
     }
 
     _updateBalanceSystem(dt) {
@@ -1200,13 +1360,17 @@
         0.2
       );
       const rawStability =
-        100 * (0.45 * verticalG + 0.55 * (1 - sinImbalance) - motionPenalty);
+        100 * (0.45 * verticalG + 0.55 * (1 - sinImbalance) - motionPenalty) -
+        this.collisionPenalty;
 
       this.balance = {
         lateralG,
         verticalG,
         rightingMoment: verticalG * (1 - sinImbalance * 0.5),
-        stability: MathUtils.clamp(rawStability, 0, 100),
+        stability:
+          this.vesselStatus === "CAPSIZED"
+            ? 0
+            : MathUtils.clamp(rawStability, 0, 100),
         bobX,
         bobY,
       };
@@ -1417,10 +1581,13 @@
       this._renderIslands(ctx);
       this._renderRocks(ctx);
       this._renderBuoys(ctx, state.elapsed);
+      this._renderRouteHazards(ctx, state);
       this._renderVesselOnRoute(ctx, state);
+      this._renderCollisionMarkers(ctx, state);
       this._renderRouteLabels(ctx, state.route);
       this._renderFloatingMotes(ctx, state);
       this._renderAtmosphericVignette(ctx, w, h);
+      this._renderWarningEffects(ctx, state, w, h);
 
       ctx.restore();
     }
@@ -1791,6 +1958,138 @@
           fillStyle: COLORS.rockDark,
           strokeStyle: COLORS.rockHighlight,
           lineWidth: 1.2,
+        });
+      }
+    }
+
+    _renderRouteHazards(ctx, state) {
+      if (!state.hazards) return;
+      const { COLORS } = CONFIG;
+      const vx = state.vessel.position.x;
+      const vy = state.vessel.position.y;
+
+      for (const h of state.hazards) {
+        const dist = Math.hypot(vx - h.x, vy - h.y);
+        const near = dist < 68;
+        const pulse = 0.5 + 0.5 * Math.sin(state.elapsed * (near ? 8 : 3.2));
+
+        // Pulsing proximity / hazard ring
+        DrawHelpers.drawCircle(
+          ctx,
+          h.x,
+          h.y,
+          h.radius + (near ? 4 + pulse * 4 : 2.5),
+          {
+            strokeStyle: near
+              ? `rgba(255, 92, 92, ${(0.38 + pulse * 0.42).toFixed(3)})`
+              : "rgba(245, 176, 65, 0.28)",
+            lineWidth: near ? 1.6 : 1,
+          }
+        );
+
+        // Craggy submerged rock / shoal hazard
+        const r = h.radius;
+        DrawHelpers.drawPolygon(
+          ctx,
+          [
+            [h.x - r * 0.8, h.y - r * 0.15],
+            [h.x - r * 0.2, h.y - r * 0.85],
+            [h.x + r * 0.65, h.y - r * 0.6],
+            [h.x + r * 0.85, h.y + r * 0.2],
+            [h.x + r * 0.2, h.y + r * 0.8],
+            [h.x - r * 0.6, h.y + r * 0.55],
+          ],
+          {
+            fillStyle: "#283546",
+            strokeStyle: near ? "#ff5c5c" : COLORS.rockHighlight,
+            lineWidth: 1.2,
+          }
+        );
+      }
+    }
+
+    _renderCollisionMarkers(ctx, state) {
+      if (!state.collisionMarkers || !state.collisionMarkers.length) return;
+
+      for (const m of state.collisionMarkers) {
+        const t = m.life / m.maxLife;
+        const alpha = 1 - t;
+        const r1 = 8 + t * 26;
+        const r2 = 4 + t * 15;
+
+        DrawHelpers.drawCircle(ctx, m.x, m.y, r1, {
+          strokeStyle: `rgba(255, 92, 92, ${(alpha * 0.85).toFixed(3)})`,
+          lineWidth: 2.2,
+        });
+        DrawHelpers.drawCircle(ctx, m.x, m.y, r2, {
+          strokeStyle: `rgba(245, 176, 65, ${(alpha * 0.90).toFixed(3)})`,
+          lineWidth: 1.5,
+        });
+
+        // Impact cross marker
+        const s = 5 * (1 - t * 0.4);
+        const crossColor = `rgba(255, 120, 120, ${alpha.toFixed(3)})`;
+        DrawHelpers.drawLine(ctx, m.x - s, m.y - s, m.x + s, m.y + s, crossColor, 1.8);
+        DrawHelpers.drawLine(ctx, m.x + s, m.y - s, m.x - s, m.y + s, crossColor, 1.8);
+      }
+    }
+
+    _renderWarningEffects(ctx, state, width, height) {
+      const isCollision = state.collisionFlashTimer > 0;
+      const isTipping = state.vesselStatus === "TIPPING";
+      const isCapsized = state.vesselStatus === "CAPSIZED";
+      const isRecovering = state.vesselStatus === "RECOVERING";
+
+      if (isCollision || isTipping || isCapsized) {
+        const pulse = 0.5 + 0.5 * Math.sin(state.elapsed * 9);
+        const edgeAlpha = isCapsized
+          ? 0.28 + pulse * 0.14
+          : isCollision
+            ? Math.min(0.32, state.collisionFlashTimer * 0.26)
+            : 0.14 + pulse * 0.12;
+
+        ctx.save();
+        ctx.strokeStyle = `rgba(255, 72, 72, ${edgeAlpha.toFixed(3)})`;
+        ctx.lineWidth = 10;
+        ctx.strokeRect(5, 5, width - 10, height - 10);
+        ctx.restore();
+      }
+
+      // Status alert banner positioned cleanly below the title (y = 82)
+      let bannerText = null;
+      let bannerColor = "#ff5c5c";
+
+      if (isCapsized) {
+        bannerText = "STABILITY FAILURE  —  PRESS [C] TO RECOVER OR [R] TO RESET";
+        bannerColor = "#ff5c5c";
+      } else if (isRecovering) {
+        const pct = Math.round(state.recoveryProgress * 100);
+        bannerText = `RIGHTING VESSEL  —  RECOVERING ${pct}%`;
+        bannerColor = "#4fd1c5";
+      } else if (isCollision) {
+        bannerText = "HULL COLLISION  —  STABILITY IMPACTED";
+        bannerColor = "#ff7878";
+      } else if (isTipping) {
+        bannerText = "TIPPING WARNING  —  STABILIZE INCLINATION!";
+        bannerColor = "#f5b041";
+      }
+
+      if (bannerText) {
+        const bw = Math.min(430, bannerText.length * 7.2 + 28);
+        const bh = 22;
+        const bx = width * 0.5 - bw * 0.5;
+        const by = 82;
+
+        DrawHelpers.drawRoundedRect(ctx, bx, by, bw, bh, 5, {
+          fillStyle: "rgba(8, 14, 28, 0.90)",
+          strokeStyle: bannerColor,
+          lineWidth: 1.3,
+        });
+        DrawHelpers.drawText(ctx, bannerText, width * 0.5, by + bh * 0.5 + 0.5, {
+          font: "700 10px ui-monospace, SFMono-Regular, Menlo, monospace",
+          color: bannerColor,
+          align: "center",
+          baseline: "middle",
         });
       }
     }
