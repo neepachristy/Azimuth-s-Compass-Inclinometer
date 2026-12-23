@@ -58,9 +58,9 @@
     },
     INCLINOMETER: {
       cx: 400,
-      cy: 476,
-      radius: 84,
-      maxAngleDeg: 45,
+      cy: 472,
+      radius: 88,
+      maxAngleDeg: 60,
     },
   });
 
@@ -1725,27 +1725,103 @@
       ctx.save();
       ctx.translate(cx, cy);
 
+      this._renderInclinometerBezel(ctx);
       this._renderInclinometerScale(ctx);
       this._renderInclinometerNeedle(ctx, state.heelDeg);
 
       ctx.restore();
     }
 
+    _renderInclinometerBezel(ctx) {
+      const { radius, maxAngleDeg } = CONFIG.INCLINOMETER;
+      const { COLORS } = CONFIG;
+      const outerR = radius + 12;
+      const sweepDeg = maxAngleDeg + 14;
+      const startAngle = MathUtils.degToRad(90 - sweepDeg);
+      const endAngle = MathUtils.degToRad(90 + sweepDeg);
+
+      // Soft drop shadow over the nautical chart
+      ctx.save();
+      ctx.shadowColor = "rgba(0, 0, 0, 0.72)";
+      ctx.shadowBlur = 14;
+      ctx.shadowOffsetY = 4;
+
+      // Sector housing background
+      ctx.beginPath();
+      ctx.arc(0, 0, outerR, startAngle, endAngle);
+      ctx.arc(0, 0, 18, endAngle, startAngle, true);
+      ctx.closePath();
+      ctx.fillStyle = "rgba(6, 15, 30, 0.94)";
+      ctx.fill();
+      ctx.restore();
+
+      // Metallic gold outer bezel ring
+      const goldGrad = ctx.createLinearGradient(-outerR, 0, outerR, outerR);
+      goldGrad.addColorStop(0, COLORS.goldDark);
+      goldGrad.addColorStop(0.35, COLORS.goldLight);
+      goldGrad.addColorStop(0.65, COLORS.goldMid);
+      goldGrad.addColorStop(1, COLORS.goldDark);
+
+      ctx.beginPath();
+      ctx.arc(0, 0, outerR, startAngle, endAngle);
+      ctx.arc(0, 0, 18, endAngle, startAngle, true);
+      ctx.closePath();
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = goldGrad;
+      ctx.stroke();
+
+      // Inner recessed gold hairline
+      DrawHelpers.drawArc(ctx, 0, 0, radius + 5, startAngle, endAngle, {
+        strokeStyle: "rgba(212, 168, 83, 0.40)",
+        lineWidth: 1,
+      });
+
+      // Brass corner rivets on the bezel
+      for (const ang of [startAngle, endAngle]) {
+        const rx = Math.cos(ang) * (outerR - 6);
+        const ry = Math.sin(ang) * (outerR - 6);
+        DrawHelpers.drawCircle(ctx, rx, ry, 2.2, { fillStyle: COLORS.goldLight });
+      }
+    }
+
     _renderInclinometerScale(ctx) {
       const { radius, maxAngleDeg } = CONFIG.INCLINOMETER;
       const { COLORS } = CONFIG;
-      const startAngle = MathUtils.degToRad(90 - maxAngleDeg - 12);
-      const endAngle = MathUtils.degToRad(90 + maxAngleDeg + 12);
+      const startAngle = MathUtils.degToRad(90 - maxAngleDeg);
+      const endAngle = MathUtils.degToRad(90 + maxAngleDeg);
 
+      // Subtle warning arcs for high heel (45° to 60° port & starboard)
+      DrawHelpers.drawArc(
+        ctx,
+        0,
+        0,
+        radius - 2,
+        MathUtils.degToRad(90 - maxAngleDeg),
+        MathUtils.degToRad(90 - 45),
+        { strokeStyle: "rgba(232, 90, 90, 0.45)", lineWidth: 2.5 }
+      );
+      DrawHelpers.drawArc(
+        ctx,
+        0,
+        0,
+        radius - 2,
+        MathUtils.degToRad(90 + 45),
+        MathUtils.degToRad(90 + maxAngleDeg),
+        { strokeStyle: "rgba(232, 90, 90, 0.45)", lineWidth: 2.5 }
+      );
+
+      // Main scale arc (-60° to +60°)
       DrawHelpers.drawArc(ctx, 0, 0, radius, startAngle, endAngle, {
-        strokeStyle: COLORS.compassRing,
-        lineWidth: 2,
+        strokeStyle: "rgba(160, 190, 224, 0.35)",
+        lineWidth: 1.2,
       });
 
+      // Scale ticks (-60° to +60° every 5°)
       for (let deg = -maxAngleDeg; deg <= maxAngleDeg; deg += 5) {
         const rad = MathUtils.degToRad(90 - deg);
         const isMajor = deg % 15 === 0;
-        const r1 = radius - (isMajor ? 14 : 8);
+        const isLabelled = deg % 30 === 0;
+        const r1 = radius - (isMajor ? 12 : 7);
 
         DrawHelpers.drawRadialTick(
           ctx,
@@ -1754,22 +1830,42 @@
           rad,
           deg === 0
             ? COLORS.seafoam
-            : isMajor
-              ? COLORS.tickMajor
-              : COLORS.tickMinor,
-          isMajor ? 2 : 1
+            : Math.abs(deg) >= 45
+              ? COLORS.buoyRed
+              : isMajor
+                ? COLORS.tickMajor
+                : COLORS.tickMinor,
+          isMajor ? 1.8 : 1
         );
+
+        if (isLabelled) {
+          const rLabel = radius - 22;
+          const labelText = deg === 0 ? "0°" : `${deg > 0 ? "+" : ""}${deg}`;
+          DrawHelpers.drawText(
+            ctx,
+            labelText,
+            Math.cos(rad) * rLabel,
+            Math.sin(rad) * rLabel,
+            {
+              font: "600 9px ui-monospace, SFMono-Regular, Menlo, monospace",
+              color: deg === 0 ? COLORS.seafoam : COLORS.textPrimary,
+              align: "center",
+              baseline: "middle",
+            }
+          );
+        }
       }
 
-      DrawHelpers.drawText(ctx, "PORT", -radius + 10, 34, {
-        font: "600 11px system-ui",
-        color: COLORS.textMuted,
+      // Clear PORT and STBD labels flanking the scale
+      DrawHelpers.drawText(ctx, "PORT", -radius + 14, 18, {
+        font: "700 10.5px system-ui",
+        color: "#e87878",
         align: "right",
         baseline: "middle",
       });
-      DrawHelpers.drawText(ctx, "STBD", radius - 10, 34, {
-        font: "600 11px system-ui",
-        color: COLORS.textMuted,
+      DrawHelpers.drawText(ctx, "STBD", radius - 14, 18, {
+        font: "700 10.5px system-ui",
+        color: COLORS.seafoam,
         align: "left",
         baseline: "middle",
       });
@@ -1781,13 +1877,44 @@
 
       ctx.save();
       ctx.rotate(MathUtils.degToRad(-heelDeg));
-      DrawHelpers.drawLine(ctx, 0, 0, 0, radius - 16, COLORS.brass, 3);
-      DrawHelpers.drawCircle(ctx, 0, radius - 16, 4.5, {
+
+      // Counterweight tail above pivot
+      DrawHelpers.drawPolygon(
+        ctx,
+        [
+          [-2.5, 0],
+          [2.5, 0],
+          [1.5, -13],
+          [-1.5, -13],
+        ],
+        { fillStyle: COLORS.goldDark }
+      );
+
+      // Tapered central needle pointer
+      DrawHelpers.drawPolygon(
+        ctx,
+        [
+          [-3.2, 0],
+          [3.2, 0],
+          [0, radius - 10],
+        ],
+        { fillStyle: COLORS.goldLight, strokeStyle: COLORS.goldDark, lineWidth: 0.8 }
+      );
+
+      // Seafoam indicator tip
+      DrawHelpers.drawCircle(ctx, 0, radius - 15, 3, {
         fillStyle: COLORS.seafoam,
       });
+
       ctx.restore();
 
-      DrawHelpers.drawCircle(ctx, 0, 0, 5, { fillStyle: COLORS.brass });
+      // Layered gold pivot cap
+      DrawHelpers.drawCircle(ctx, 0, 0, 7.5, {
+        fillStyle: COLORS.goldMid,
+        strokeStyle: COLORS.goldLight,
+        lineWidth: 1.2,
+      });
+      DrawHelpers.drawCircle(ctx, 0, 0, 3, { fillStyle: COLORS.bgTop });
     }
 
     _renderHUD(ctx, state) {
