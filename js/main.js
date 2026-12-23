@@ -1025,10 +1025,19 @@
       this.targetsCollected = 0;
       this.reversalState = {
         triggered: false,
+        warning: false,
+        warningTimer: 0,
         active: false,
         timer: 0,
         duration: (level.reversal && level.reversal.durationSec) || 3.2,
       };
+      this.torqueMult = 1.0;
+      this.inVortexName = null;
+      this.vortexHeelDeg = 0;
+      this.vortexPullSpeed = 0;
+      this.vortexZones = this._buildVortexZones();
+      this.gates = this._buildGates();
+      this.driftingObjects = this._buildDriftingObjects();
       this.hazards = this._buildRouteHazards();
       this.collisionMarkers = [];
       this.collisionPenalty = 0;
@@ -1192,6 +1201,70 @@
         if (d.x > CONFIG.LOGICAL_WIDTH + 20) d.x -= CONFIG.LOGICAL_WIDTH + 40;
         if (d.x < -20) d.x += CONFIG.LOGICAL_WIDTH + 40;
       }
+    }
+
+    _buildVortexZones() {
+      const list = (this.level && this.level.vortexZones) || [];
+      return list.map((v) => {
+        const sample = this.route.sampleAtDistance(v.fraction * this.route.totalLength);
+        return {
+          name: v.name,
+          x: sample ? sample.x + sample.nx * (v.branchOffset || 0) : 400,
+          y: sample ? sample.y + sample.ny * (v.branchOffset || 0) : 280,
+          radius: v.radius || 42,
+          swirlStrength: v.swirlStrength || 15,
+          pullSpeed: v.pullSpeed || 16,
+          torqueMult: v.torqueMult ?? 0.45,
+        };
+      });
+    }
+
+    _buildGates() {
+      const list = (this.level && this.level.gates) || [];
+      return list.map((g) => {
+        const sample = this.route.sampleAtDistance(g.fraction * this.route.totalLength);
+        return {
+          id: g.id,
+          name: g.name,
+          fraction: g.fraction,
+          x: sample ? sample.x : 400,
+          y: sample ? sample.y : 300,
+          tx: sample ? sample.tx : 1,
+          ty: sample ? sample.ty : 0,
+          nx: sample ? sample.nx : 0,
+          ny: sample ? sample.ny : 1,
+          cycleSec: g.cycleSec || 9.0,
+          phaseOffset: g.phaseOffset || 0,
+          states: g.states || ["OPEN", "CLOSING", "NARROW", "SHUT", "OPENING", "CLEAR"],
+          currentState: "OPEN",
+          stateIndex: 0,
+          openRatio: 1,
+          cooldown: 0,
+        };
+      });
+    }
+
+    _buildDriftingObjects() {
+      const list = (this.level && this.level.driftingObjects) || [];
+      return list.map((d) => {
+        const sample = this.route.sampleAtDistance(d.fraction * this.route.totalLength);
+        const ax = sample ? sample.x : 400;
+        const ay = sample ? sample.y : 300;
+        return {
+          kind: d.kind,
+          label: d.label,
+          anchorX: ax,
+          anchorY: ay,
+          x: ax,
+          y: ay,
+          ampX: d.ampX || 14,
+          ampY: d.ampY || 9,
+          freq: d.freq || 1.2,
+          phase: d.phase || 0,
+          radius: d.radius || 7,
+          cooldown: 0,
+        };
+      });
     }
 
     _buildTargetBeacons() {
@@ -1454,7 +1527,7 @@
         this.headingVelocity += diff * 8.0 * dt;
       }
 
-      this.headingVelocity += turnInput * 165 * dt;
+      this.headingVelocity += turnInput * 165 * this.torqueMult * dt;
       this.headingVelocity *= Math.exp(-headingDamping * dt);
       this.headingDeg = MathUtils.normalizeDeg(
         this.headingDeg + this.headingVelocity * dt
@@ -1466,7 +1539,7 @@
       if (input.isDown("ArrowDown", "KeyA")) angleInput -= 1;
 
       this.heelTrimDeg = MathUtils.clamp(
-        this.heelTrimDeg + angleInput * 36 * dt,
+        this.heelTrimDeg + angleInput * 36 * this.torqueMult * dt,
         -50,
         50
       );
@@ -1476,10 +1549,11 @@
       if (input.isDown("KeyW")) throttleInput += 1;
       if (input.isDown("KeyS")) throttleInput -= 1;
 
-      // Forked branch selection, branch locking, and Level 5 route reversal
+      // Forked branch selection, branch locking, and reduced torque inside Tempest Eye
       const prog = this.vessel.progress;
       let branchSpeedMult = 1.0;
       let branchHeelBias = 0;
+      let branchTorqueMult = 1.0;
       if (this.fork) {
         const inFork = prog >= this.fork.forkProgress && prog <= this.fork.mergeProgress;
         this.branchLocked = Boolean(this.fork.lockInFork && inFork);
@@ -1489,18 +1563,26 @@
         if (inFork && branchSpec) {
           branchSpeedMult = branchSpec.speedMult || 1.0;
           branchHeelBias = branchSpec.heelBias || 0;
+          branchTorqueMult = branchSpec.torqueMult ?? 1.0;
         }
       }
 
-      // Level 5 route reversal mechanic
+      // Level 5 two-second reversal warning followed by route reversal
       const revCfg = this.level.reversal;
       if (revCfg) {
         if (!this.reversalState.triggered && prog >= revCfg.triggerProgress) {
           this.reversalState.triggered = true;
-          this.reversalState.active = true;
-          this.reversalState.timer = revCfg.durationSec;
+          this.reversalState.warning = true;
+          this.reversalState.warningTimer = revCfg.warningSec ?? 2.0;
         }
-        if (this.reversalState.active) {
+        if (this.reversalState.warning) {
+          this.reversalState.warningTimer = Math.max(0, this.reversalState.warningTimer - dt);
+          if (this.reversalState.warningTimer <= 0) {
+            this.reversalState.warning = false;
+            this.reversalState.active = true;
+            this.reversalState.timer = revCfg.durationSec;
+          }
+        } else if (this.reversalState.active) {
           this.reversalState.timer = Math.max(0, this.reversalState.timer - dt);
           if (this.reversalState.timer <= 0) {
             this.reversalState.active = false;
@@ -1508,10 +1590,13 @@
         }
       }
 
-      // Update environmental currents, squalls/gales, wind & cross-surges
+      // Update vortex forces, 6-state gates, deterministic drifting objects, and storms
+      this._updateVortexForces(branchTorqueMult);
+      this._updateGates(dt);
+      this._updateDriftingObjects(dt);
       this._updateEnvironmentAndStorms(dt);
 
-      // Update cargo vessel physics along the Catmull-Rom route with active friction & currents
+      // Update cargo vessel physics along the Catmull-Rom route with active friction, currents & vortex pull
       if (this.vesselStatus === "CAPSIZED") {
         this.vessel.speed = 0;
       } else {
@@ -1522,11 +1607,12 @@
           effectiveThrottle,
           this.speedMult * branchSpeedMult
         );
-        // Apply environmental current drift when moving or in zero-friction zones
+        // Apply environmental current drift & vortex pull
         if (!this.vessel.atFinish && !this.vessel.atStart && !this.vessel.enginePaused) {
           const driftFactor = this.activeFriction.mode === "ZERO" ? 0.55 : 0.22;
+          const totalDrift = this.weatherState.currentPushSpeed * driftFactor + this.vortexPullSpeed;
           const nextDist = MathUtils.clamp(
-            this.vessel.distance + this.weatherState.currentPushSpeed * driftFactor * dt,
+            this.vessel.distance + totalDrift * dt,
             0,
             this.route.totalLength
           );
@@ -1540,6 +1626,9 @@
         this.vessel.position.x += this.vessel.normal.x * this.branchOffset;
         this.vessel.position.y += this.vessel.normal.y * this.branchOffset;
       }
+
+      // Enforce 6-state gate barriers (West Reef Gate & Crown Narrows Gate)
+      this._checkGateCollisions(dt);
 
       // Check target beacon collection
       if (this.targetBeacons && this.targetBeacons.length) {
@@ -1558,7 +1647,7 @@
       const courseBearingDeg = this.vessel.headingDeg;
       this.targetBearingDeg = courseBearingDeg;
 
-      // Connect cargo vessel movement, turn rate, wind forces & cross-surges to heel angle
+      // Connect cargo vessel movement, turn rate, wind forces, cross-surges & vortex swirl to heel angle
       const speedRatio = Math.abs(this.vessel.speed) / this.vessel.cruiseSpeed;
       const courseErrorDeg = MathUtils.shortestAngleDiffDeg(
         this.headingDeg,
@@ -1587,6 +1676,7 @@
           branchHeelBias +
           this.weatherState.windHeelDeg +
           this.weatherState.crossSurgeDeg +
+          this.vortexHeelDeg +
           this.heelTrimDeg,
         -CONFIG.INCLINOMETER.maxAngleDeg,
         CONFIG.INCLINOMETER.maxAngleDeg
@@ -1624,6 +1714,97 @@
       this._updateTippingAndRecovery(dt);
       this.inclineStatus = this.computeInclineStatus(this.heelDeg);
       this._updateScoringAndCompletion(dt);
+    }
+
+    _updateVortexForces(branchTorqueMult) {
+      let torqueMult = branchTorqueMult;
+      let vortexHeel = 0;
+      let vortexPull = 0;
+      let activeVortex = null;
+
+      const vx = this.vessel.position.x;
+      const vy = this.vessel.position.y;
+      for (const v of this.vortexZones || []) {
+        const dist = Math.hypot(vx - v.x, vy - v.y);
+        if (dist <= v.radius) {
+          const factor = 1 - dist / v.radius;
+          activeVortex = v.name;
+          torqueMult = Math.min(torqueMult, v.torqueMult);
+          vortexHeel += Math.sin(this.elapsed * 5.2) * v.swirlStrength * factor;
+          vortexPull -= v.pullSpeed * factor;
+        }
+      }
+
+      this.torqueMult = torqueMult;
+      this.inVortexName = activeVortex;
+      this.vortexHeelDeg = vortexHeel;
+      this.vortexPullSpeed = vortexPull;
+    }
+
+    _updateGates(dt) {
+      for (const g of this.gates || []) {
+        if (g.cooldown > 0) g.cooldown = Math.max(0, g.cooldown - dt);
+        const t = ((this.elapsed + g.phaseOffset) % g.cycleSec) / g.cycleSec;
+        const idx = Math.min(g.states.length - 1, Math.floor(t * g.states.length));
+        g.stateIndex = idx;
+        g.currentState = g.states[idx];
+        // Openness ratio across the 6 states: OPEN(1), CLOSING(0.65), NARROW(0.35), SHUT(0), OPENING(0.45), CLEAR(1)
+        const opennessMap = [1.0, 0.65, 0.35, 0.0, 0.45, 1.0];
+        g.openRatio = opennessMap[idx] ?? 1.0;
+      }
+    }
+
+    _checkGateCollisions(dt) {
+      const vx = this.vessel.position.x;
+      const vy = this.vessel.position.y;
+      for (const g of this.gates || []) {
+        if (g.currentState !== "SHUT" || g.cooldown > 0) continue;
+        const dist = Math.hypot(vx - g.x, vy - g.y);
+        if (dist < 14) {
+          g.cooldown = 1.6;
+          this.vessel.speed = -28;
+          this.heelVelocity += 85;
+          this.collisionPenalty = MathUtils.clamp(this.collisionPenalty + 18, 0, 65);
+          this.collisionFlashTimer = 1.0;
+          this.collisions += 1;
+          this._registerMistake(90);
+          this.collisionMarkers.push({
+            x: g.x,
+            y: g.y,
+            life: 0,
+            maxLife: 1.4,
+          });
+        }
+      }
+    }
+
+    _updateDriftingObjects(dt) {
+      const vx = this.vessel.position.x;
+      const vy = this.vessel.position.y;
+      for (const d of this.driftingObjects || []) {
+        if (d.cooldown > 0) d.cooldown = Math.max(0, d.cooldown - dt);
+        d.x = d.anchorX + Math.sin(this.elapsed * d.freq + d.phase) * d.ampX;
+        d.y = d.anchorY + Math.cos(this.elapsed * d.freq * 0.8 + d.phase) * d.ampY;
+
+        if (d.cooldown <= 0) {
+          const dist = Math.hypot(vx - d.x, vy - d.y);
+          if (dist < d.radius + 9) {
+            d.cooldown = 1.8;
+            this.vessel.speed *= 0.5;
+            this.heelVelocity += (d.x >= vx ? -1 : 1) * 75;
+            this.collisionPenalty = MathUtils.clamp(this.collisionPenalty + 20, 0, 65);
+            this.collisionFlashTimer = 1.1;
+            this.collisions += 1;
+            this._registerMistake(100);
+            this.collisionMarkers.push({
+              x: (vx + d.x) * 0.5,
+              y: (vy + d.y) * 0.5,
+              life: 0,
+              maxLife: 1.4,
+            });
+          }
+        }
+      }
     }
 
     _registerMistake(penaltyPoints) {
@@ -2102,6 +2283,9 @@
       this._renderRocks(ctx);
       this._renderBuoys(ctx, state.elapsed);
       this._renderTargetBeacons(ctx, state);
+      this._renderVortexZones(ctx, state);
+      this._renderGates(ctx, state);
+      this._renderDriftingObjects(ctx, state);
       this._renderRouteHazards(ctx, state);
       this._renderVesselOnRoute(ctx, state);
       this._renderCollisionMarkers(ctx, state);
@@ -2614,6 +2798,100 @@
       }
     }
 
+    _renderVortexZones(ctx, state) {
+      if (!state.vortexZones || !state.vortexZones.length) return;
+      for (const v of state.vortexZones) {
+        ctx.save();
+        ctx.translate(v.x, v.y);
+        for (let ring = 0; ring < 3; ring++) {
+          const r = v.radius * (0.45 + ring * 0.26);
+          ctx.save();
+          ctx.rotate(state.elapsed * (2.4 - ring * 0.5) + ring);
+          DrawHelpers.drawArc(ctx, 0, 0, r, 0, Math.PI * 1.35, {
+            strokeStyle: `rgba(79, 209, 197, ${(0.45 - ring * 0.1).toFixed(2)})`,
+            lineWidth: 2 - ring * 0.4,
+          });
+          ctx.restore();
+        }
+        DrawHelpers.drawText(ctx, v.name, 0, -v.radius - 8, {
+          font: "700 8.5px ui-monospace, SFMono-Regular, Menlo, monospace",
+          color: "#4fd1c5",
+          align: "center",
+          baseline: "bottom",
+        });
+        ctx.restore();
+      }
+    }
+
+    _renderGates(ctx, state) {
+      if (!state.gates || !state.gates.length) return;
+      const halfSpan = (state.route.halfWidth || 14) + 6;
+
+      for (const g of state.gates) {
+        const isShut = g.currentState === "SHUT";
+        const isWarn = g.currentState === "CLOSING" || g.currentState === "NARROW";
+        const gateColor = isShut ? "#ff5c5c" : isWarn ? "#f5b041" : "#38e8b0";
+
+        const pLeftX = g.x + g.nx * halfSpan;
+        const pLeftY = g.y + g.ny * halfSpan;
+        const pRightX = g.x - g.nx * halfSpan;
+        const pRightY = g.y - g.ny * halfSpan;
+
+        // Animated gate arms based on openRatio
+        const armSpan = (1 - g.openRatio) * halfSpan;
+        if (armSpan > 0.5) {
+          DrawHelpers.drawLine(
+            ctx,
+            pLeftX,
+            pLeftY,
+            pLeftX - g.nx * armSpan,
+            pLeftY - g.ny * armSpan,
+            gateColor,
+            3.2
+          );
+          DrawHelpers.drawLine(
+            ctx,
+            pRightX,
+            pRightY,
+            pRightX + g.nx * armSpan,
+            pRightY + g.ny * armSpan,
+            gateColor,
+            3.2
+          );
+        }
+
+        // Gate piers
+        DrawHelpers.drawCircle(ctx, pLeftX, pLeftY, 4, { fillStyle: gateColor });
+        DrawHelpers.drawCircle(ctx, pRightX, pRightY, 4, { fillStyle: gateColor });
+
+        DrawHelpers.drawText(ctx, `${g.name}: ${g.currentState}`, g.x, g.y - halfSpan - 6, {
+          font: "700 8px ui-monospace, SFMono-Regular, Menlo, monospace",
+          color: gateColor,
+          align: "center",
+          baseline: "bottom",
+        });
+      }
+    }
+
+    _renderDriftingObjects(ctx, state) {
+      if (!state.driftingObjects || !state.driftingObjects.length) return;
+      for (const d of state.driftingObjects) {
+        if (d.kind === "buoy") {
+          DrawHelpers.drawCircle(ctx, d.x, d.y, d.radius, {
+            fillStyle: "#e85a5a",
+            strokeStyle: "#fae5a5",
+            lineWidth: 1.2,
+          });
+        } else {
+          DrawHelpers.drawRoundedRect(ctx, d.x - d.radius, d.y - 3, d.radius * 2, 6, 2, {
+            fillStyle: "#8f5438",
+            strokeStyle: "#d4a853",
+            lineWidth: 1,
+          });
+        }
+      }
+    }
+
     _renderRouteHazards(ctx, state) {
       if (!state.hazards) return;
       const { COLORS } = CONFIG;
@@ -2714,9 +2992,15 @@
       if (isCapsized) {
         bannerText = "STABILITY FAILURE  —  PRESS [C] TO RECOVER OR [R] TO RESET";
         bannerColor = "#ff5c5c";
+      } else if (state.reversalState && state.reversalState.warning) {
+        bannerText = `WARNING: ROUTE REVERSAL IN ${state.reversalState.warningTimer.toFixed(1)}s!`;
+        bannerColor = "#f5b041";
       } else if (state.reversalState && state.reversalState.active) {
         bannerText = `CROWN REVERSAL!  (${state.reversalState.timer.toFixed(1)}s)`;
         bannerColor = "#ff8c42";
+      } else if (state.inVortexName) {
+        bannerText = `${state.inVortexName}  —  TORQUE REDUCED (${Math.round(state.torqueMult * 100)}%)`;
+        bannerColor = "#4fd1c5";
       } else if (isRecovering) {
         const pct = Math.round(state.recoveryProgress * 100);
         bannerText = `RIGHTING VESSEL  —  RECOVERING ${pct}%`;
