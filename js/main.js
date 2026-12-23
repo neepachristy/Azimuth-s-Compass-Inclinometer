@@ -482,12 +482,26 @@
       this.atStart = true;
       this.atFinish = false;
       this.turnRateDegPerSec = 0;
+      this.laneIndex = 1; // 0: Port (-12), 1: Center (0), 2: Starboard (+12)
+      this.laneOffset = 0;
 
       const initial = this.route.sampleAtDistance(0);
       this.position = initial ? { x: initial.x, y: initial.y } : { x: 0, y: 0 };
       this.tangent = initial ? { x: initial.tx, y: initial.ty } : { x: 0, y: -1 };
       this.normal = initial ? { x: initial.nx, y: initial.ny } : { x: 1, y: 0 };
       this.headingDeg = this._courseFromTangent(this.tangent);
+    }
+
+    selectLane(delta) {
+      this.laneIndex = MathUtils.clamp(this.laneIndex + delta, 0, 2);
+    }
+
+    setLane(index) {
+      this.laneIndex = MathUtils.clamp(index, 0, 2);
+    }
+
+    getLaneLabel() {
+      return this.laneIndex === 0 ? "PORT" : this.laneIndex === 2 ? "STBD" : "CTR";
     }
 
     _courseFromTangent(tangent) {
@@ -552,8 +566,13 @@
       const sample = this.route.sampleAtDistance(this.distance);
       if (!sample) return;
 
-      this.position.x = sample.x;
-      this.position.y = sample.y;
+      // Smoothly transition lateral lane offset (-12, 0, +12) along route normal
+      const targetLaneOffset = (this.laneIndex - 1) * 12;
+      this.laneOffset +=
+        (targetLaneOffset - this.laneOffset) * Math.min(1, 6.0 * dt);
+
+      this.position.x = sample.x + sample.nx * this.laneOffset;
+      this.position.y = sample.y + sample.ny * this.laneOffset;
       this.tangent.x = sample.tx;
       this.tangent.y = sample.ty;
       this.normal.x = sample.nx;
@@ -729,8 +748,10 @@
       this.canvas = canvas;
       this.viewport = viewport;
       this.keys = new Set();
+      this.justPressed = new Set();
       this.pointer = {
         active: false,
+        target: null,
         x: CONFIG.COMPASS.cx,
         y: CONFIG.COMPASS.cy,
       };
@@ -738,17 +759,24 @@
     }
 
     _bindEvents() {
+      const preventScrollCodes = new Set([
+        "ArrowUp",
+        "ArrowDown",
+        "ArrowLeft",
+        "ArrowRight",
+        "Space",
+        "PageUp",
+        "PageDown",
+        "Home",
+        "End",
+      ]);
+
       window.addEventListener("keydown", (e) => {
-        if (
-          [
-            "ArrowUp",
-            "ArrowDown",
-            "ArrowLeft",
-            "ArrowRight",
-            "Space",
-          ].includes(e.code)
-        ) {
+        if (preventScrollCodes.has(e.code)) {
           e.preventDefault();
+        }
+        if (!e.repeat && !this.keys.has(e.code)) {
+          this.justPressed.add(e.code);
         }
         this.keys.add(e.code);
       });
@@ -759,8 +787,27 @@
 
       window.addEventListener("blur", () => {
         this.keys.clear();
+        this.justPressed.clear();
         this.pointer.active = false;
+        this.pointer.target = null;
       });
+
+      // Prevent touch/wheel scrolling on the game canvas
+      this.canvas.addEventListener(
+        "touchstart",
+        (e) => e.preventDefault(),
+        { passive: false }
+      );
+      this.canvas.addEventListener(
+        "touchmove",
+        (e) => e.preventDefault(),
+        { passive: false }
+      );
+      this.canvas.addEventListener(
+        "wheel",
+        (e) => e.preventDefault(),
+        { passive: false }
+      );
 
       const updatePointerPos = (clientX, clientY) => {
         const pos = this.viewport.clientToLogical(clientX, clientY);
@@ -768,9 +815,28 @@
         this.pointer.y = pos.y;
       };
 
+      const detectDragTarget = (x, y) => {
+        const incDx = x - CONFIG.INCLINOMETER.cx;
+        const incDy = y - CONFIG.INCLINOMETER.cy;
+        const incDist = Math.hypot(incDx, incDy);
+        if (incDy >= -20 && incDist <= CONFIG.INCLINOMETER.radius + 24) {
+          return "inclinometer";
+        }
+        return "compass";
+      };
+
       this.canvas.addEventListener("pointerdown", (e) => {
-        this.pointer.active = true;
+        e.preventDefault();
         updatePointerPos(e.clientX, e.clientY);
+        this.pointer.active = true;
+        this.pointer.target = detectDragTarget(this.pointer.x, this.pointer.y);
+        if (typeof this.canvas.setPointerCapture === "function") {
+          try {
+            this.canvas.setPointerCapture(e.pointerId);
+          } catch (_) {
+            // Ignore capture errors on synthetic events
+          }
+        }
       });
 
       window.addEventListener("pointermove", (e) => {
@@ -778,17 +844,25 @@
         updatePointerPos(e.clientX, e.clientY);
       });
 
-      window.addEventListener("pointerup", () => {
+      const endPointer = () => {
         this.pointer.active = false;
-      });
+        this.pointer.target = null;
+      };
 
-      window.addEventListener("pointercancel", () => {
-        this.pointer.active = false;
-      });
+      window.addEventListener("pointerup", endPointer);
+      window.addEventListener("pointercancel", endPointer);
     }
 
     isDown(...codes) {
       return codes.some((code) => this.keys.has(code));
+    }
+
+    consumePress(code) {
+      if (this.justPressed.has(code)) {
+        this.justPressed.delete(code);
+        return true;
+      }
+      return false;
     }
   }
 
@@ -816,6 +890,8 @@
       this.targetHeelDeg = 0;
       this.heelTrimDeg = 0;
       this.heelVelocity = 0;
+      this.cargoOffset = 0;
+      this.frictionEnabled = true;
       this.plumbAngleDeg = 0;
       this.plumbVelocity = 0;
       this.balance = {
@@ -896,13 +972,43 @@
       this.elapsed += dt;
       this._updateMotes(dt);
 
-      // Azimuth / heading control via keyboard
-      let turnInput = 0;
-      if (input.isDown("ArrowLeft", "KeyA")) turnInput -= 1;
-      if (input.isDown("ArrowRight", "KeyD")) turnInput += 1;
+      // Reset with R
+      if (input.isDown("KeyR")) {
+        this.reset();
+        return;
+      }
 
-      // Pointer drag aims the azimuth needle directly toward pointer
-      if (input.pointer.active) {
+      // Edge-triggered actions: Space (Hold/Sail), Q/E (Lanes), C (Center), F (Friction)
+      if (input.consumePress("Space")) {
+        this.vessel.toggleEngine();
+      }
+      if (input.consumePress("KeyQ")) {
+        this.vessel.selectLane(-1);
+      }
+      if (input.consumePress("KeyE")) {
+        this.vessel.selectLane(1);
+      }
+      if (input.consumePress("KeyC")) {
+        this.heelTrimDeg = 0;
+        this.cargoOffset = 0;
+        this.heelVelocity = 0;
+        this.plumbVelocity = 0;
+        this.vessel.setLane(1);
+      }
+      if (input.consumePress("KeyF")) {
+        this.frictionEnabled = !this.frictionEnabled;
+      }
+
+      const headingDamping = this.frictionEnabled ? 3.6 : 0.65;
+      const heelDamping = this.frictionEnabled ? 7.2 : 0.85;
+
+      // Azimuth compass steering (ArrowLeft / ArrowRight)
+      let turnInput = 0;
+      if (input.isDown("ArrowLeft")) turnInput -= 1;
+      if (input.isDown("ArrowRight")) turnInput += 1;
+
+      // Pointer drag aims compass or inclinometer/plumb bob depending on drag target
+      if (input.pointer.active && input.pointer.target === "compass") {
         const dx = input.pointer.x - CONFIG.COMPASS.cx;
         const dy = input.pointer.y - CONFIG.COMPASS.cy;
         const pointerBearing = MathUtils.normalizeDeg(
@@ -915,43 +1021,39 @@
         this.headingVelocity += diff * 8.0 * dt;
       }
 
-      // Apply rudder torque and water damping
       this.headingVelocity += turnInput * 165 * dt;
-      this.headingVelocity *= Math.exp(-3.6 * dt);
+      this.headingVelocity *= Math.exp(-headingDamping * dt);
       this.headingDeg = MathUtils.normalizeDeg(
         this.headingDeg + this.headingVelocity * dt
       );
 
-      // Inclinometer trim control (W/S or Up/Down)
-      let trimInput = 0;
-      if (input.isDown("ArrowUp", "KeyW")) trimInput += 1;
-      if (input.isDown("ArrowDown", "KeyS")) trimInput -= 1;
+      // Inclinometer angle control: ArrowUp / D increase angle, ArrowDown / A decrease angle
+      let angleInput = 0;
+      if (input.isDown("ArrowUp", "KeyD")) angleInput += 1;
+      if (input.isDown("ArrowDown", "KeyA")) angleInput -= 1;
 
       this.heelTrimDeg = MathUtils.clamp(
-        this.heelTrimDeg + trimInput * 34 * dt,
+        this.heelTrimDeg + angleInput * 36 * dt,
         -50,
         50
       );
 
-      // Reset with R
-      if (input.isDown("KeyR")) {
-        this.reset();
-        return;
-      }
-
-      // Toggle vessel engine pause/resume with Space (edge-triggered)
-      const spaceDown = input.isDown("Space");
-      if (spaceDown && !this._spaceWasDown) {
-        this.vessel.toggleEngine();
-      }
-      this._spaceWasDown = spaceDown;
+      // W / S move cargo laterally across the deck
+      let cargoInput = 0;
+      if (input.isDown("KeyW")) cargoInput += 1;
+      if (input.isDown("KeyS")) cargoInput -= 1;
+      this.cargoOffset = MathUtils.clamp(
+        this.cargoOffset + cargoInput * 1.15 * dt,
+        -1,
+        1
+      );
 
       // Update cargo vessel physics along the Catmull-Rom route
       this.vessel.update(dt);
       const courseBearingDeg = this.vessel.headingDeg;
       this.targetBearingDeg = courseBearingDeg;
 
-      // Connect cargo vessel movement, turn rate & course misalignment to heel angle
+      // Connect cargo vessel movement, turn rate, cargo shift & misalignment to heel angle
       const speedRatio = this.vessel.speed / this.vessel.cruiseSpeed;
       const courseErrorDeg = MathUtils.shortestAngleDiffDeg(
         this.headingDeg,
@@ -964,31 +1066,50 @@
         -14,
         14
       );
+      const cargoHeel = this.cargoOffset * 20;
 
-      // Gentle ocean swell + rudder-induced heel + vessel movement lateral load
       const swell =
         Math.sin(this.elapsed * 1.45) * 4.5 +
         Math.sin(this.elapsed * 0.62 + 1.1) * 2.5;
       const rudderHeel = MathUtils.clamp(this.headingVelocity * 0.14, -22, 22);
+
       this.targetHeelDeg = MathUtils.clamp(
         swell * this.seaState +
           rudderHeel +
           courseHeel +
           turnCentrifugalHeel +
+          cargoHeel +
           this.heelTrimDeg,
         -CONFIG.INCLINOMETER.maxAngleDeg,
         CONFIG.INCLINOMETER.maxAngleDeg
       );
 
-      // Critically-damped spring-damper response for smooth needle motion
-      const springForce = (this.targetHeelDeg - this.heelDeg) * 18.0;
-      this.heelVelocity += springForce * dt;
-      this.heelVelocity *= Math.exp(-7.2 * dt);
-      this.heelDeg = MathUtils.clamp(
-        this.heelDeg + this.heelVelocity * dt,
-        -CONFIG.INCLINOMETER.maxAngleDeg,
-        CONFIG.INCLINOMETER.maxAngleDeg
-      );
+      // Mouse & touch dragging for the inclinometer and plumb bob
+      if (input.pointer.active && input.pointer.target === "inclinometer") {
+        const dx = input.pointer.x - CONFIG.INCLINOMETER.cx;
+        const dy = input.pointer.y - CONFIG.INCLINOMETER.cy;
+        const dragAngleDeg = MathUtils.clamp(
+          MathUtils.radToDeg(Math.atan2(dx, dy)),
+          -CONFIG.INCLINOMETER.maxAngleDeg,
+          CONFIG.INCLINOMETER.maxAngleDeg
+        );
+        this.heelTrimDeg = MathUtils.clamp(dragAngleDeg, -55, 55);
+        this.targetHeelDeg = dragAngleDeg;
+        this.heelDeg += (dragAngleDeg - this.heelDeg) * Math.min(1, 18 * dt);
+        this.heelVelocity *= 0.5;
+        this.plumbAngleDeg +=
+          (-dragAngleDeg - this.plumbAngleDeg) * Math.min(1, 14 * dt);
+      } else {
+        // Critically-damped spring-damper response for smooth needle motion
+        const springForce = (this.targetHeelDeg - this.heelDeg) * 18.0;
+        this.heelVelocity += springForce * dt;
+        this.heelVelocity *= Math.exp(-heelDamping * dt);
+        this.heelDeg = MathUtils.clamp(
+          this.heelDeg + this.heelVelocity * dt,
+          -CONFIG.INCLINOMETER.maxAngleDeg,
+          CONFIG.INCLINOMETER.maxAngleDeg
+        );
+      }
 
       this._updateBalanceSystem(dt);
       this.inclineStatus = this.computeInclineStatus(this.heelDeg);
@@ -998,13 +1119,15 @@
       const heelRad = MathUtils.degToRad(this.heelDeg);
       const lateralG = Math.sin(heelRad);
       const verticalG = Math.cos(heelRad);
+      const plumbDamping = this.frictionEnabled ? 5.6 : 0.65;
 
       // Plumb bob pendulum physics in vessel-local frame
       const targetPlumbDeg = -this.heelDeg;
       const plumbDiffRad = MathUtils.degToRad(targetPlumbDeg - this.plumbAngleDeg);
-      const plumbTorque = 26.0 * Math.sin(plumbDiffRad) * verticalG - this.heelVelocity * 0.22;
+      const plumbTorque =
+        26.0 * Math.sin(plumbDiffRad) * verticalG - this.heelVelocity * 0.22;
       this.plumbVelocity += MathUtils.radToDeg(plumbTorque) * dt;
-      this.plumbVelocity *= Math.exp(-5.6 * dt);
+      this.plumbVelocity *= Math.exp(-plumbDamping * dt);
       this.plumbAngleDeg = MathUtils.clamp(
         this.plumbAngleDeg + this.plumbVelocity * dt,
         -70,
@@ -1628,13 +1751,14 @@
         }
       );
 
-      // Cargo hold hatches (fore & midship)
-      DrawHelpers.drawRoundedRect(ctx, -3, -5.5, 6, 4.5, 1, {
+      // Cargo hold hatches (shift laterally with W/S cargo offset)
+      const cargoShiftX = state.cargoOffset * 1.8;
+      DrawHelpers.drawRoundedRect(ctx, -3 + cargoShiftX, -5.5, 6, 4.5, 1, {
         fillStyle: "#8f5438",
         strokeStyle: COLORS.goldMid,
         lineWidth: 0.7,
       });
-      DrawHelpers.drawRoundedRect(ctx, -3, 0.5, 6, 4.5, 1, {
+      DrawHelpers.drawRoundedRect(ctx, -3 + cargoShiftX, 0.5, 6, 4.5, 1, {
         fillStyle: "#9e6344",
         strokeStyle: COLORS.goldMid,
         lineWidth: 0.7,
@@ -2358,6 +2482,16 @@
         64,
         { font: monoFont, color: COLORS.goldLight }
       );
+      DrawHelpers.drawText(
+        ctx,
+        `LANE ${state.vessel.getLaneLabel()}  •  FRIC ${state.frictionEnabled ? "ON" : "LOW"}`,
+        24,
+        83,
+        {
+          font: "600 10.5px ui-monospace, SFMono-Regular, Menlo, monospace",
+          color: COLORS.textMuted,
+        }
+      );
 
       // Top-right inclinometer telemetry & status indicator
       const side =
@@ -2421,7 +2555,7 @@
       // Bottom control hint bar
       DrawHelpers.drawText(
         ctx,
-        "A / D or ← / → : Steer Azimuth   •   W / S or ↑ / ↓ : Trim Heel   •   Space : Hold/Sail   •   Drag : Aim   •   R : Reset",
+        "↑/D ↓/A : Angle  •  W/S : Cargo  •  Q/E : Lane  •  C : Center  •  F : Friction  •  ←/→ : Compass  •  Drag : Needle/Bob",
         w / 2,
         h - 14,
         {
