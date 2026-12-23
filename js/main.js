@@ -1017,6 +1017,18 @@
       this.activeFriction = this.getActiveFriction();
       this.plumbAngleDeg = 0;
       this.plumbVelocity = 0;
+      this.fork = level.fork || null;
+      this.selectedBranch = this.fork ? this.fork.defaultBranch : null;
+      this.branchLocked = false;
+      this.branchOffset = 0;
+      this.targetBeacons = this._buildTargetBeacons();
+      this.targetsCollected = 0;
+      this.reversalState = {
+        triggered: false,
+        active: false,
+        timer: 0,
+        duration: (level.reversal && level.reversal.durationSec) || 3.2,
+      };
       this.hazards = this._buildRouteHazards();
       this.collisionMarkers = [];
       this.collisionPenalty = 0;
@@ -1120,15 +1132,33 @@
       const windRelRad = MathUtils.degToRad(ws.windDeg - this.vessel.headingDeg);
       ws.windHeelDeg = Math.sin(windRelRad) * ws.windForce;
 
-      // Periodic cross-surge wave pulses
-      const surgePeriod = wCfg.surgeIntervalSec || 12;
-      const phaseInPeriod = this.elapsed % surgePeriod;
-      ws.surgeActive = phaseInPeriod < 2.2 && this.elapsed > 1.5;
-      const surgeEnv = ws.surgeActive
-        ? Math.sin((phaseInPeriod / 2.2) * Math.PI)
-        : 0;
-      const surgeSign = Math.floor(this.elapsed / surgePeriod) % 2 === 0 ? 1 : -1;
-      ws.crossSurgeDeg = surgeEnv * surgeSign * (wCfg.surgeStrength || 6);
+      // Cross-surge wave pulses: use explicit progress windows when defined (e.g. Level 4's 2 cross-surges), else periodic
+      const surgeWindows = wCfg.crossSurgeWindows;
+      if (Array.isArray(surgeWindows) && surgeWindows.length > 0) {
+        let activeSurge = null;
+        for (const sw of surgeWindows) {
+          if (prog >= sw.start && prog <= sw.end) {
+            activeSurge = sw;
+            break;
+          }
+        }
+        ws.surgeActive = Boolean(activeSurge);
+        if (activeSurge) {
+          const t = (prog - activeSurge.start) / Math.max(0.01, activeSurge.end - activeSurge.start);
+          ws.crossSurgeDeg = Math.sin(t * Math.PI) * activeSurge.sign * activeSurge.strength;
+        } else {
+          ws.crossSurgeDeg = 0;
+        }
+      } else {
+        const surgePeriod = wCfg.surgeIntervalSec || 12;
+        const phaseInPeriod = this.elapsed % surgePeriod;
+        ws.surgeActive = phaseInPeriod < 2.2 && this.elapsed > 1.5;
+        const surgeEnv = ws.surgeActive
+          ? Math.sin((phaseInPeriod / 2.2) * Math.PI)
+          : 0;
+        const surgeSign = Math.floor(this.elapsed / surgePeriod) % 2 === 0 ? 1 : -1;
+        ws.crossSurgeDeg = surgeEnv * surgeSign * (wCfg.surgeStrength || 6);
+      }
 
       // Sea current projection onto vessel tangent -> assists or resists vessel movement
       const cVec = wCfg.currentVec || { x: 0, y: 0 };
@@ -1162,6 +1192,29 @@
         if (d.x > CONFIG.LOGICAL_WIDTH + 20) d.x -= CONFIG.LOGICAL_WIDTH + 40;
         if (d.x < -20) d.x += CONFIG.LOGICAL_WIDTH + 40;
       }
+    }
+
+    _buildTargetBeacons() {
+      const beacons = [];
+      const list = (this.level && this.level.targets && this.level.targets.beacons) || [];
+      for (const b of list) {
+        const sample = this.route.sampleAtDistance(b.fraction * this.route.totalLength);
+        if (!sample) continue;
+        let offset = 0;
+        if (this.fork && b.branch !== "ANY" && this.fork.branches[b.branch]) {
+          offset = this.fork.branches[b.branch].offset;
+        }
+        beacons.push({
+          x: sample.x + sample.nx * offset,
+          y: sample.y + sample.ny * offset,
+          radius: b.radius || 14,
+          label: b.label,
+          branch: b.branch,
+          bonus: b.bonus || 100,
+          collected: false,
+        });
+      }
+      return beacons;
     }
 
     _buildRouteHazards() {
@@ -1339,15 +1392,23 @@
         return;
       }
 
-      // Edge-triggered actions: Space (Hold/Sail), Q/E (Lanes), C (Center), F (Friction)
+      // Edge-triggered actions: Space (Hold/Sail), Q/C/E (Lanes or Forked Branches), F (Friction)
       if (input.consumePress("Space")) {
         this.vessel.toggleEngine();
       }
       if (input.consumePress("KeyQ")) {
-        this.vessel.selectLane(-1);
+        if (this.fork && this.fork.branches.Q) {
+          if (!this.branchLocked) this.selectedBranch = "Q";
+        } else {
+          this.vessel.selectLane(-1);
+        }
       }
       if (input.consumePress("KeyE")) {
-        this.vessel.selectLane(1);
+        if (this.fork && this.fork.branches.E) {
+          if (!this.branchLocked) this.selectedBranch = "E";
+        } else {
+          this.vessel.selectLane(1);
+        }
       }
       const centerPressed = input.consumePress("KeyC");
       if (centerPressed) {
@@ -1355,7 +1416,11 @@
         this.cargoOffset = 0;
         this.heelVelocity = 0;
         this.plumbVelocity = 0;
-        this.vessel.setLane(1);
+        if (this.fork && this.fork.branches.C && !this.branchLocked) {
+          this.selectedBranch = "C";
+        } else {
+          this.vessel.setLane(1);
+        }
         if (this.vesselStatus === "CAPSIZED" || this.vesselStatus === "TIPPING") {
           this.vesselStatus = "RECOVERING";
           this.recoveryProgress = 0;
@@ -1411,6 +1476,38 @@
       if (input.isDown("KeyW")) throttleInput += 1;
       if (input.isDown("KeyS")) throttleInput -= 1;
 
+      // Forked branch selection, branch locking, and Level 5 route reversal
+      const prog = this.vessel.progress;
+      let branchSpeedMult = 1.0;
+      let branchHeelBias = 0;
+      if (this.fork) {
+        const inFork = prog >= this.fork.forkProgress && prog <= this.fork.mergeProgress;
+        this.branchLocked = Boolean(this.fork.lockInFork && inFork);
+        const branchSpec = this.fork.branches[this.selectedBranch] || null;
+        const targetBranchOffset = inFork && branchSpec ? branchSpec.offset : 0;
+        this.branchOffset += (targetBranchOffset - this.branchOffset) * Math.min(1, 5.5 * dt);
+        if (inFork && branchSpec) {
+          branchSpeedMult = branchSpec.speedMult || 1.0;
+          branchHeelBias = branchSpec.heelBias || 0;
+        }
+      }
+
+      // Level 5 route reversal mechanic
+      const revCfg = this.level.reversal;
+      if (revCfg) {
+        if (!this.reversalState.triggered && prog >= revCfg.triggerProgress) {
+          this.reversalState.triggered = true;
+          this.reversalState.active = true;
+          this.reversalState.timer = revCfg.durationSec;
+        }
+        if (this.reversalState.active) {
+          this.reversalState.timer = Math.max(0, this.reversalState.timer - dt);
+          if (this.reversalState.timer <= 0) {
+            this.reversalState.active = false;
+          }
+        }
+      }
+
       // Update environmental currents, squalls/gales, wind & cross-surges
       this._updateEnvironmentAndStorms(dt);
 
@@ -1418,7 +1515,13 @@
       if (this.vesselStatus === "CAPSIZED") {
         this.vessel.speed = 0;
       } else {
-        this.vessel.update(dt, this.activeFriction, throttleInput, this.speedMult);
+        const effectiveThrottle = this.reversalState.active ? -1 : throttleInput;
+        this.vessel.update(
+          dt,
+          this.activeFriction,
+          effectiveThrottle,
+          this.speedMult * branchSpeedMult
+        );
         // Apply environmental current drift when moving or in zero-friction zones
         if (!this.vessel.atFinish && !this.vessel.atStart && !this.vessel.enginePaused) {
           const driftFactor = this.activeFriction.mode === "ZERO" ? 0.55 : 0.22;
@@ -1431,6 +1534,26 @@
           this.vessel.progress = nextDist / (this.route.totalLength || 1);
         }
       }
+
+      // Offset vessel position onto active forked branch
+      if (this.fork && Math.abs(this.branchOffset) > 0.05) {
+        this.vessel.position.x += this.vessel.normal.x * this.branchOffset;
+        this.vessel.position.y += this.vessel.normal.y * this.branchOffset;
+      }
+
+      // Check target beacon collection
+      if (this.targetBeacons && this.targetBeacons.length) {
+        for (const b of this.targetBeacons) {
+          if (b.collected) continue;
+          const dist = Math.hypot(this.vessel.position.x - b.x, this.vessel.position.y - b.y);
+          if (dist <= b.radius + 9) {
+            b.collected = true;
+            this.targetsCollected += 1;
+            this.score += b.bonus;
+          }
+        }
+      }
+
       this.activeFriction = this.getActiveFriction();
       const courseBearingDeg = this.vessel.headingDeg;
       this.targetBearingDeg = courseBearingDeg;
@@ -1461,6 +1584,7 @@
           courseHeel +
           turnCentrifugalHeel +
           cargoHeel +
+          branchHeelBias +
           this.weatherState.windHeelDeg +
           this.weatherState.crossSurgeDeg +
           this.heelTrimDeg,
@@ -1973,10 +2097,11 @@
       this._renderCurrents(ctx, state, w, h);
       this._renderWaveSwells(ctx, w, state.elapsed);
       this._renderShallowReefs(ctx);
-      this._renderSailingRoute(ctx, state.route, state.elapsed, state.level);
+      this._renderSailingRoute(ctx, state.route, state.elapsed, state.level, state);
       this._renderIslands(ctx);
       this._renderRocks(ctx);
       this._renderBuoys(ctx, state.elapsed);
+      this._renderTargetBeacons(ctx, state);
       this._renderRouteHazards(ctx, state);
       this._renderVesselOnRoute(ctx, state);
       this._renderCollisionMarkers(ctx, state);
@@ -2140,7 +2265,7 @@
       }
     }
 
-    _renderSailingRoute(ctx, route, elapsed, level) {
+    _renderSailingRoute(ctx, route, elapsed, level, state) {
       if (!route || route.samples.length < 2) return;
       const { COLORS } = CONFIG;
       const { samples, leftBoundary, rightBoundary } = route;
@@ -2202,11 +2327,73 @@
       ctx.stroke();
       ctx.setLineDash([]);
 
+      this._renderForkedBranches(ctx, route, state);
       this._renderFrictionZonesOnRoute(ctx, route, level);
       this._renderRouteChevrons(ctx, route, elapsed);
       this._renderRouteEndpoints(ctx, route, elapsed);
 
       ctx.restore();
+    }
+
+    _renderForkedBranches(ctx, route, state) {
+      if (!state || !state.fork) return;
+      const { forkProgress, mergeProgress, branches } = state.fork;
+      const steps = 28;
+      const startDist = forkProgress * route.totalLength;
+      const endDist = mergeProgress * route.totalLength;
+
+      for (const [key, b] of Object.entries(branches)) {
+        const isSelected = key === state.selectedBranch;
+        ctx.save();
+        ctx.beginPath();
+        for (let i = 0; i <= steps; i++) {
+          const t = i / steps;
+          const d = startDist + (endDist - startDist) * t;
+          const pt = route.sampleAtDistance(d);
+          if (!pt) continue;
+          const taper = Math.sin(t * Math.PI);
+          const off = b.offset * Math.min(1, taper * 2.2);
+          const x = pt.x + pt.nx * off;
+          const y = pt.y + pt.ny * off;
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.strokeStyle = b.color;
+        ctx.globalAlpha = isSelected ? 0.92 : 0.30;
+        ctx.lineWidth = isSelected ? 3.2 : 1.6;
+        if (!isSelected) ctx.setLineDash([5, 5]);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    _renderTargetBeacons(ctx, state) {
+      if (!state.targetBeacons || !state.targetBeacons.length) return;
+      const pulse = 0.5 + 0.5 * Math.sin(state.elapsed * 4.2);
+
+      for (const b of state.targetBeacons) {
+        if (b.collected) continue;
+        DrawHelpers.drawCircle(ctx, b.x, b.y, b.radius + pulse * 3, {
+          strokeStyle: "rgba(56, 232, 176, 0.55)",
+          lineWidth: 1.4,
+        });
+        DrawHelpers.drawPolygon(
+          ctx,
+          [
+            [b.x, b.y - 5],
+            [b.x + 5, b.y],
+            [b.x, b.y + 5],
+            [b.x - 5, b.y],
+          ],
+          { fillStyle: "#38e8b0", strokeStyle: CONFIG.COLORS.bgTop, lineWidth: 1 }
+        );
+        DrawHelpers.drawText(ctx, b.label, b.x, b.y - 11, {
+          font: "700 8.5px ui-monospace, SFMono-Regular, Menlo, monospace",
+          color: "#38e8b0",
+          align: "center",
+          baseline: "bottom",
+        });
+      }
     }
 
     _renderFrictionZonesOnRoute(ctx, route, level) {
@@ -2527,6 +2714,9 @@
       if (isCapsized) {
         bannerText = "STABILITY FAILURE  —  PRESS [C] TO RECOVER OR [R] TO RESET";
         bannerColor = "#ff5c5c";
+      } else if (state.reversalState && state.reversalState.active) {
+        bannerText = `CROWN REVERSAL!  (${state.reversalState.timer.toFixed(1)}s)`;
+        bannerColor = "#ff8c42";
       } else if (isRecovering) {
         const pct = Math.round(state.recoveryProgress * 100);
         bannerText = `RIGHTING VESSEL  —  RECOVERING ${pct}%`;
@@ -3356,13 +3546,18 @@
 
       const fric = state.activeFriction;
       const fricSource = fric.isAuto ? "AUTO" : "MAN";
+      const branchInfo = state.fork
+        ? `${state.selectedBranch}:${state.branchLocked ? "LOCK" : "OPEN"}`
+        : `LANE ${state.vessel.getLaneLabel()}`;
+      const targetCount = state.targetBeacons ? state.targetBeacons.length : 0;
+      const tgtText = targetCount > 0 ? ` • TGT ${state.targetsCollected}/${targetCount}` : "";
       DrawHelpers.drawText(
         ctx,
-        `LANE ${state.vessel.getLaneLabel()}  •  MIST ${state.mistakes}`,
+        `${branchInfo}${tgtText} • MIST ${state.mistakes}`,
         24,
         74,
         {
-          font: "600 10.5px ui-monospace, SFMono-Regular, Menlo, monospace",
+          font: "600 10px ui-monospace, SFMono-Regular, Menlo, monospace",
           color: state.mistakes > 0 ? "#ff8888" : COLORS.textMuted,
         }
       );

@@ -227,6 +227,11 @@
       ],
       targets: {
         targetScore: 1250,
+        beacons: [
+          { fraction: 0.36, branch: "Q", label: "T-1", radius: 14, bonus: 100 },
+          { fraction: 0.54, branch: "E", label: "T-2", radius: 14, bonus: 100 },
+          { fraction: 0.78, branch: "ANY", label: "T-3", radius: 15, bonus: 120 },
+        ],
         hazards: [
           { fraction: 0.12, laneOffset: 0, radius: 8.0, label: "SHOAL" },
           { fraction: 0.27, laneOffset: -10.5, radius: 8.0, label: "ROCK" },
@@ -235,6 +240,16 @@
           { fraction: 0.74, laneOffset: -10.5, radius: 8.0, label: "ROCK" },
           { fraction: 0.88, laneOffset: 10.5, radius: 8.0, label: "REEF" },
         ],
+      },
+      fork: {
+        forkProgress: 0.24,
+        mergeProgress: 0.74,
+        lockInFork: false,
+        defaultBranch: "Q",
+        branches: {
+          Q: { key: "Q", label: "PORT TIDE", offset: -22, speedMult: 1.06, heelBias: -2.0, color: "#4fd1c5" },
+          E: { key: "E", label: "STBD TIDE", offset: 22, speedMult: 0.96, heelBias: 2.0, color: "#d4a853" },
+        },
       },
       frictionZones: [
         { start: 0.0, end: 0.15, mode: "HIGH" },
@@ -255,10 +270,15 @@
         baseWindForce: 8.5,
         surgeIntervalSec: 7.5,
         surgeStrength: 13.5,
+        crossSurgeWindows: [
+          { start: 0.30, end: 0.40, strength: 13.5, sign: 1 },
+          { start: 0.62, end: 0.72, strength: 14.5, sign: -1 },
+        ],
         currentVec: { x: -0.60, y: 0.35 },
         squallZones: [
-          { name: "WESTERN SQUALL", start: 0.12, end: 0.48, windDeg: 275, force: 15.0, rain: 0.75 },
-          { name: "EASTERN GALE", start: 0.54, end: 0.90, windDeg: 85, force: 16.0, rain: 0.82 },
+          { name: "WESTERN SQUALL", start: 0.14, end: 0.38, windDeg: 275, force: 14.5, rain: 0.72 },
+          { name: "TIDAL SQUALL", start: 0.42, end: 0.64, windDeg: 215, force: 15.5, rain: 0.78 },
+          { name: "EASTERN GALE", start: 0.68, end: 0.92, windDeg: 85, force: 16.0, rain: 0.84 },
         ],
       },
       starRequirements: {
@@ -295,6 +315,11 @@
       ],
       targets: {
         targetScore: 1400,
+        beacons: [
+          { fraction: 0.34, branch: "Q", label: "C-1", radius: 14, bonus: 110 },
+          { fraction: 0.52, branch: "C", label: "C-2", radius: 14, bonus: 120 },
+          { fraction: 0.70, branch: "E", label: "C-3", radius: 14, bonus: 130 },
+        ],
         hazards: [
           { fraction: 0.12, laneOffset: 9, radius: 7.5, label: "REEF" },
           { fraction: 0.25, laneOffset: -9, radius: 7.5, label: "ROCK" },
@@ -304,6 +329,23 @@
           { fraction: 0.81, laneOffset: 0, radius: 7.8, label: "SHOAL" },
           { fraction: 0.91, laneOffset: 9, radius: 7.5, label: "ROCK" },
         ],
+      },
+      fork: {
+        forkProgress: 0.20,
+        mergeProgress: 0.76,
+        lockInFork: true,
+        defaultBranch: "C",
+        branches: {
+          Q: { key: "Q", label: "OUTER CURRENT", offset: -26, speedMult: 1.15, heelBias: -4.5, color: "#4fd1c5" },
+          C: { key: "C", label: "TEMPEST EYE", offset: 0, speedMult: 1.0, heelBias: 0, color: "#f5b041" },
+          E: { key: "E", label: "REEF CHANNEL", offset: 26, speedMult: 0.92, heelBias: 4.5, color: "#ff7878" },
+        },
+      },
+      reversal: {
+        triggerProgress: 0.56,
+        durationSec: 3.2,
+        reverseSpeed: -48,
+        label: "CROWN REVERSAL",
       },
       frictionZones: [
         { start: 0.0, end: 0.12, mode: "HIGH" },
