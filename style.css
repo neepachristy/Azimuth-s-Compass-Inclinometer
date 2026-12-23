@@ -34,13 +34,14 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: clamp(0.25rem, 1.5vw, 1rem);
+  padding: clamp(0.5rem, 1.5vw, 1.25rem);
   background: radial-gradient(
     circle at 50% 45%,
     var(--navy-mid) 0%,
     var(--navy-deep) 55%,
     var(--navy-void) 100%
   );
+  overflow: hidden;
 }
 
 .canvas-frame {
@@ -49,6 +50,7 @@ body {
   aspect-ratio: 800 / 600;
   max-width: 100%;
   max-height: 100%;
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: center;

@@ -64,11 +64,137 @@
   };
 
   /**
+   * Manages responsive 800x600 aspect-locked sizing, devicePixelRatio scaling,
+   * and coordinate conversion between screen pixels and logical game space.
+   */
+  class CanvasViewport {
+    constructor(canvas, container, frame) {
+      this.canvas = canvas;
+      this.container = container;
+      this.frame = frame;
+      this.logicalWidth = CONFIG.LOGICAL_WIDTH;
+      this.logicalHeight = CONFIG.LOGICAL_HEIGHT;
+      this.aspectRatio = this.logicalWidth / this.logicalHeight;
+      this.dpr = 1;
+      this.displayWidth = this.logicalWidth;
+      this.displayHeight = this.logicalHeight;
+      this.scaleX = 1;
+      this.scaleY = 1;
+      this._dprMediaQuery = null;
+
+      this.resize();
+      this._bindResizeEvents();
+    }
+
+    _bindResizeEvents() {
+      const onResize = () => this.resize();
+      window.addEventListener("resize", onResize);
+      window.addEventListener("orientationchange", onResize);
+
+      if (typeof ResizeObserver !== "undefined" && this.container) {
+        this._observer = new ResizeObserver(onResize);
+        this._observer.observe(this.container);
+      }
+
+      this._watchDprChanges();
+    }
+
+    _watchDprChanges() {
+      if (this._dprMediaQuery) {
+        this._dprMediaQuery.removeEventListener("change", this._onDprChange);
+      }
+      this._onDprChange = () => {
+        this.resize();
+        this._watchDprChanges();
+      };
+      if (typeof window.matchMedia === "function") {
+        this._dprMediaQuery = window.matchMedia(
+          `(resolution: ${window.devicePixelRatio || 1}dppx)`
+        );
+        this._dprMediaQuery.addEventListener("change", this._onDprChange);
+      }
+    }
+
+    resize() {
+      const rawDpr = window.devicePixelRatio || 1;
+      this.dpr = MathUtils.clamp(rawDpr, 1, 3);
+
+      // Compute available inner space inside the full-window container
+      let availW = window.innerWidth;
+      let availH = window.innerHeight;
+
+      if (this.container) {
+        const style = window.getComputedStyle(this.container);
+        const padX =
+          parseFloat(style.paddingLeft) + parseFloat(style.paddingRight) || 0;
+        const padY =
+          parseFloat(style.paddingTop) + parseFloat(style.paddingBottom) || 0;
+        availW = Math.max(1, this.container.clientWidth - padX);
+        availH = Math.max(1, this.container.clientHeight - padY);
+      }
+
+      // Preserve exact 800x600 (4:3) proportions
+      let targetW = availW;
+      let targetH = targetW / this.aspectRatio;
+      if (targetH > availH) {
+        targetH = availH;
+        targetW = targetH * this.aspectRatio;
+      }
+
+      this.displayWidth = Math.max(1, Math.floor(targetW));
+      this.displayHeight = Math.max(1, Math.floor(targetH));
+
+      if (this.frame) {
+        this.frame.style.width = `${this.displayWidth}px`;
+        this.frame.style.height = `${this.displayHeight}px`;
+      }
+
+      // Size physical backing buffer for crisp HiDPI rendering
+      const backingWidth = Math.max(1, Math.round(this.displayWidth * this.dpr));
+      const backingHeight = Math.max(
+        1,
+        Math.round(this.displayHeight * this.dpr)
+      );
+
+      if (
+        this.canvas.width !== backingWidth ||
+        this.canvas.height !== backingHeight
+      ) {
+        this.canvas.width = backingWidth;
+        this.canvas.height = backingHeight;
+      }
+
+      this.scaleX = backingWidth / this.logicalWidth;
+      this.scaleY = backingHeight / this.logicalHeight;
+    }
+
+    clientToLogical(clientX, clientY) {
+      const rect = this.canvas.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) {
+        return { x: this.logicalWidth / 2, y: this.logicalHeight / 2 };
+      }
+      return {
+        x: MathUtils.clamp(
+          ((clientX - rect.left) / rect.width) * this.logicalWidth,
+          0,
+          this.logicalWidth
+        ),
+        y: MathUtils.clamp(
+          ((clientY - rect.top) / rect.height) * this.logicalHeight,
+          0,
+          this.logicalHeight
+        ),
+      };
+    }
+  }
+
+  /**
    * Tracks keyboard and pointer input mapped to logical canvas coordinates.
    */
   class InputManager {
-    constructor(canvas) {
+    constructor(canvas, viewport) {
       this.canvas = canvas;
+      this.viewport = viewport;
       this.keys = new Set();
       this.pointer = {
         active: false,
@@ -104,12 +230,9 @@
       });
 
       const updatePointerPos = (clientX, clientY) => {
-        const rect = this.canvas.getBoundingClientRect();
-        if (rect.width === 0 || rect.height === 0) return;
-        this.pointer.x =
-          ((clientX - rect.left) / rect.width) * CONFIG.LOGICAL_WIDTH;
-        this.pointer.y =
-          ((clientY - rect.top) / rect.height) * CONFIG.LOGICAL_HEIGHT;
+        const pos = this.viewport.clientToLogical(clientX, clientY);
+        this.pointer.x = pos.x;
+        this.pointer.y = pos.y;
       };
 
       this.canvas.addEventListener("pointerdown", (e) => {
@@ -123,6 +246,10 @@
       });
 
       window.addEventListener("pointerup", () => {
+        this.pointer.active = false;
+      });
+
+      window.addEventListener("pointercancel", () => {
         this.pointer.active = false;
       });
     }
@@ -224,23 +351,23 @@
    * Renders the 800x600 nautical chart, azimuth compass, inclinometer, and HUD.
    */
   class Renderer {
-    constructor(canvas) {
+    constructor(canvas, viewport) {
       this.canvas = canvas;
-      this.ctx = canvas.getContext("2d");
-      this.dpr = 1;
-      this.resize();
-    }
-
-    resize() {
-      this.dpr = Math.min(window.devicePixelRatio || 1, 2);
-      this.canvas.width = CONFIG.LOGICAL_WIDTH * this.dpr;
-      this.canvas.height = CONFIG.LOGICAL_HEIGHT * this.dpr;
+      this.viewport = viewport;
+      this.ctx = canvas.getContext("2d", { alpha: false });
+      if (!this.ctx) {
+        throw new Error("Could not acquire 2D rendering context.");
+      }
     }
 
     render(state) {
       const ctx = this.ctx;
       ctx.save();
-      ctx.scale(this.dpr, this.dpr);
+
+      // Clear physical backing buffer and apply logical 800x600 transform
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+      ctx.setTransform(this.viewport.scaleX, 0, 0, this.viewport.scaleY, 0, 0);
 
       this._drawBackground(ctx, state);
       this._drawAzimuthCompass(ctx, state);
@@ -536,15 +663,16 @@
    */
   function init() {
     const canvas = document.getElementById("game-canvas");
+    const container = document.getElementById("game-viewport");
+    const frameElement = document.querySelector(".canvas-frame");
     if (!canvas) {
       throw new Error("Could not find #game-canvas element.");
     }
 
-    const input = new InputManager(canvas);
+    const viewport = new CanvasViewport(canvas, container, frameElement);
+    const input = new InputManager(canvas, viewport);
     const state = new NauticalState();
-    const renderer = new Renderer(canvas);
-
-    window.addEventListener("resize", () => renderer.resize());
+    const renderer = new Renderer(canvas, viewport);
 
     let lastTime = performance.now();
 
