@@ -651,6 +651,13 @@
     formatDeg(deg, decimals = 1) {
       return `${deg.toFixed(decimals)}°`;
     },
+    formatTime(seconds) {
+      const mins = Math.floor(seconds / 60);
+      const secs = seconds % 60;
+      const wholeSecs = Math.floor(secs);
+      const tenths = Math.floor((secs - wholeSecs) * 10);
+      return `${String(mins).padStart(2, "0")}:${String(wholeSecs).padStart(2, "0")}.${tenths}`;
+    },
   };
 
   /**
@@ -940,6 +947,20 @@
       this.vesselStatus = "NORMAL"; // NORMAL | TIPPING | CAPSIZED | RECOVERING
       this.tippingTimer = 0;
       this.recoveryProgress = 0;
+      this.runTimer = 0;
+      this.score = 0;
+      this.combo = 1;
+      this.maxCombo = 1;
+      this.stableStreakTime = 0;
+      this.mistakes = 0;
+      this.collisions = 0;
+      this.capsizes = 0;
+      this._wasCritical = false;
+      this.stabilitySum = 0;
+      this.stabilitySamples = 0;
+      this.routeCompleted = false;
+      this.completionBonus = 0;
+      this.finalStats = null;
       this.balance = {
         lateralG: 0,
         verticalG: 1,
@@ -1210,6 +1231,79 @@
       this._updateBalanceSystem(dt);
       this._updateTippingAndRecovery(dt);
       this.inclineStatus = this.computeInclineStatus(this.heelDeg);
+      this._updateScoringAndCompletion(dt);
+    }
+
+    _registerMistake(penaltyPoints) {
+      this.mistakes += 1;
+      this.combo = 1;
+      this.stableStreakTime = 0;
+      this.score = Math.max(0, this.score - penaltyPoints);
+    }
+
+    _updateScoringAndCompletion(dt) {
+      if (this.routeCompleted) return;
+
+      this.runTimer += dt;
+      this.stabilitySum += this.balance.stability;
+      this.stabilitySamples += 1;
+
+      const isCritical = this.inclineStatus.level === 2;
+      if (isCritical && !this._wasCritical) {
+        this._registerMistake(60);
+      }
+      this._wasCritical = isCritical;
+
+      // Stable movement rewards & x1..x5 combo progression
+      if (
+        this.inclineStatus.level === 0 &&
+        this.vessel.speed > 2 &&
+        this.vesselStatus === "NORMAL"
+      ) {
+        this.stableStreakTime += dt;
+        const targetCombo = Math.min(
+          5,
+          1 + Math.floor(this.stableStreakTime / 2.5)
+        );
+        this.combo = Math.max(this.combo, targetCombo);
+        this.maxCombo = Math.max(this.maxCombo, this.combo);
+        this.score += 12 * this.combo * dt;
+      } else if (this.inclineStatus.level >= 1) {
+        this.stableStreakTime = Math.max(0, this.stableStreakTime - dt * 1.5);
+      }
+
+      // Route completion bonus & star rating
+      if (this.vessel.atFinish) {
+        this.routeCompleted = true;
+        const timeBonus = Math.max(0, Math.round(300 - this.runTimer * 5));
+        const cleanBonus = this.mistakes === 0 ? 250 : 0;
+        this.completionBonus = 500 + timeBonus + cleanBonus;
+        this.score = Math.round(this.score + this.completionBonus);
+
+        const avgStability =
+          this.stabilitySamples > 0
+            ? Math.round(this.stabilitySum / this.stabilitySamples)
+            : Math.round(this.balance.stability);
+
+        let stars = 1;
+        if (this.mistakes === 0 && this.score >= 950) {
+          stars = 3;
+        } else if (this.mistakes <= 2 && this.score >= 650) {
+          stars = 2;
+        }
+
+        this.finalStats = {
+          score: this.score,
+          time: this.runTimer,
+          avgStability,
+          maxCombo: this.maxCombo,
+          mistakes: this.mistakes,
+          collisions: this.collisions,
+          capsizes: this.capsizes,
+          completionBonus: this.completionBonus,
+          stars,
+        };
+      }
     }
 
     _checkHazardCollisions(dt) {
@@ -1270,6 +1364,8 @@
             65
           );
           this.collisionFlashTimer = 1.25;
+          this.collisions += 1;
+          this._registerMistake(120);
 
           this.collisionMarkers.push({
             x: (vx + h.x) * 0.5,
@@ -1321,6 +1417,8 @@
           this.vessel.enginePaused = true;
           this.vessel.speed = 0;
           this.balance.stability = 0;
+          this.capsizes += 1;
+          this._registerMistake(200);
         }
       } else {
         this.tippingTimer = Math.max(0, this.tippingTimer - dt * 1.5);
@@ -2837,24 +2935,40 @@
 
     _renderHUD(ctx, state) {
       const { LOGICAL_WIDTH: w, LOGICAL_HEIGHT: h, COLORS } = CONFIG;
-      const monoFont = "600 12.5px ui-monospace, SFMono-Regular, Menlo, monospace";
+      const monoFont = "600 12px ui-monospace, SFMono-Regular, Menlo, monospace";
 
       this._renderNauticalTitle(ctx, w);
 
-      // Top-left bearing telemetry
+      // Top-left Score, Combo, Time, Progress, Lane & Friction
+      const displayScore = Math.round(state.score);
       DrawHelpers.drawText(
         ctx,
-        `HDG  ${MathUtils.formatDeg(state.headingDeg, 1).padStart(6, " ")}`,
+        `SCORE ${String(displayScore).padStart(5, " ")}`,
         24,
-        24,
-        { font: monoFont, color: COLORS.textPrimary }
+        20,
+        { font: "700 12.5px ui-monospace, SFMono-Regular, Menlo, monospace", color: COLORS.goldLight }
       );
+
+      // Combo badge (x1 to x5)
+      const comboColor = state.combo >= 4 ? COLORS.goldLight : state.combo >= 2 ? COLORS.seafoam : COLORS.textMuted;
+      DrawHelpers.drawRoundedRect(ctx, 118, 18, 34, 16, 4, {
+        fillStyle: "rgba(5, 13, 26, 0.88)",
+        strokeStyle: comboColor,
+        lineWidth: 1,
+      });
+      DrawHelpers.drawText(ctx, `x${state.combo}`, 135, 26.5, {
+        font: "700 9.5px ui-monospace, SFMono-Regular, Menlo, monospace",
+        color: comboColor,
+        align: "center",
+        baseline: "middle",
+      });
+
       DrawHelpers.drawText(
         ctx,
-        `BRG  ${MathUtils.formatDeg(state.targetBearingDeg, 1).padStart(6, " ")}`,
+        `TIME  ${MathUtils.formatTime(state.runTimer)}`,
         24,
-        44,
-        { font: monoFont, color: COLORS.target }
+        38,
+        { font: monoFont, color: COLORS.textPrimary }
       );
 
       const pct = Math.round(state.vessel.progress * 100);
@@ -2865,36 +2979,37 @@
           : `${Math.round(state.vessel.speed)}kt`;
       DrawHelpers.drawText(
         ctx,
-        `PROG ${String(pct).padStart(3, " ")}% ${stateTag}`,
+        `PROG  ${String(pct).padStart(3, " ")}% ${stateTag}`,
         24,
-        64,
-        { font: monoFont, color: COLORS.goldLight }
+        56,
+        { font: monoFont, color: COLORS.target }
       );
+
       const fric = state.activeFriction;
       const fricSource = fric.isAuto ? "AUTO" : "MAN";
       DrawHelpers.drawText(
         ctx,
-        `LANE ${state.vessel.getLaneLabel()}`,
+        `LANE ${state.vessel.getLaneLabel()}  •  MIST ${state.mistakes}`,
         24,
-        82,
+        74,
         {
           font: "600 10.5px ui-monospace, SFMono-Regular, Menlo, monospace",
-          color: COLORS.textMuted,
+          color: state.mistakes > 0 ? "#ff8888" : COLORS.textMuted,
         }
       );
 
       // Clear friction mode & deceleration indicator badge
-      DrawHelpers.drawRoundedRect(ctx, 24, 98, 128, 17, 4, {
+      DrawHelpers.drawRoundedRect(ctx, 24, 92, 132, 17, 4, {
         fillStyle: "rgba(5, 13, 26, 0.85)",
         strokeStyle: fric.color,
         lineWidth: 1,
       });
-      DrawHelpers.drawCircle(ctx, 34, 106.5, 2.5, { fillStyle: fric.color });
+      DrawHelpers.drawCircle(ctx, 34, 100.5, 2.5, { fillStyle: fric.color });
       DrawHelpers.drawText(
         ctx,
         `FRIC ${fric.label} (${fric.deceleration}) ${fricSource}`,
         42,
-        107,
+        101,
         {
           font: "700 8.8px ui-monospace, SFMono-Regular, Menlo, monospace",
           color: fric.color,
@@ -2903,7 +3018,7 @@
         }
       );
 
-      // Top-right inclinometer telemetry & status indicator
+      // Top-right inclinometer telemetry, status, stability & compass headings
       const side =
         Math.abs(state.heelDeg) < 0.2
           ? "LVL"
@@ -2915,19 +3030,19 @@
         ctx,
         `INC  ${Math.abs(state.heelDeg).toFixed(1)}° ${side}`,
         w - 24,
-        24,
+        20,
         { font: monoFont, color: COLORS.brass, align: "right" }
       );
 
-      DrawHelpers.drawRoundedRect(ctx, w - 98, 43, 74, 17, 4, {
+      DrawHelpers.drawRoundedRect(ctx, w - 98, 38, 74, 17, 4, {
         fillStyle: "rgba(5, 13, 26, 0.85)",
         strokeStyle: status.color,
         lineWidth: 1,
       });
-      DrawHelpers.drawCircle(ctx, w - 88, 51.5, 2.5, {
+      DrawHelpers.drawCircle(ctx, w - 88, 46.5, 2.5, {
         fillStyle: status.color,
       });
-      DrawHelpers.drawText(ctx, status.label, w - 31, 52, {
+      DrawHelpers.drawText(ctx, status.label, w - 31, 47, {
         font: "700 9px ui-monospace, SFMono-Regular, Menlo, monospace",
         color: status.color,
         align: "right",
@@ -2940,7 +3055,7 @@
         ctx,
         `STAB ${String(stability).padStart(3, " ")} / 100`,
         w - 24,
-        68,
+        62,
         {
           font: "600 10.5px ui-monospace, SFMono-Regular, Menlo, monospace",
           color: COLORS.textPrimary,
@@ -2951,7 +3066,7 @@
       const barW = 74;
       const barH = 5;
       const barX = w - 24 - barW;
-      const barY = 84;
+      const barY = 78;
       DrawHelpers.drawRoundedRect(ctx, barX, barY, barW, barH, 2.5, {
         fillStyle: "rgba(18, 36, 62, 0.9)",
         strokeStyle: "rgba(127, 151, 184, 0.35)",
@@ -2962,10 +3077,26 @@
         fillStyle: status.color,
       });
 
+      DrawHelpers.drawText(
+        ctx,
+        `HDG ${MathUtils.formatDeg(state.headingDeg, 0).padStart(4, " ")} • BRG ${MathUtils.formatDeg(state.targetBearingDeg, 0).padStart(4, " ")}`,
+        w - 24,
+        91,
+        {
+          font: "600 9.5px ui-monospace, SFMono-Regular, Menlo, monospace",
+          color: COLORS.textMuted,
+          align: "right",
+        }
+      );
+
+      if (state.routeCompleted && state.finalStats) {
+        this._renderCompletionModal(ctx, state.finalStats, w, h);
+      }
+
       // Bottom control hint bar
       DrawHelpers.drawText(
         ctx,
-        "↑/D ↓/A : Angle  •  W/S : Cargo  •  Q/E : Lane  •  C : Center  •  F : Friction  •  ←/→ : Compass  •  Drag : Needle/Bob",
+        "↑/D ↓/A : Angle  •  W/S : Cargo  •  Q/E : Lane  •  C : Center  •  F : Friction  •  ←/→ : Compass  •  R : Replay",
         w / 2,
         h - 14,
         {
@@ -2975,6 +3106,86 @@
           baseline: "bottom",
         }
       );
+    }
+
+    _renderCompletionModal(ctx, stats, width, height) {
+      const { COLORS } = CONFIG;
+      const mw = 340;
+      const mh = 266;
+      const mx = (width - mw) * 0.5;
+      const my = (height - mh) * 0.5 - 12;
+
+      ctx.save();
+      // Dim backdrop
+      ctx.fillStyle = "rgba(4, 10, 20, 0.72)";
+      ctx.fillRect(0, 0, width, height);
+
+      // Modal card
+      ctx.shadowColor = "rgba(0, 0, 0, 0.85)";
+      ctx.shadowBlur = 24;
+      DrawHelpers.drawRoundedRect(ctx, mx, my, mw, mh, 12, {
+        fillStyle: "rgba(8, 20, 38, 0.96)",
+        strokeStyle: COLORS.goldMid,
+        lineWidth: 2,
+      });
+      ctx.restore();
+
+      // Title
+      DrawHelpers.drawText(ctx, "VOYAGE COMPLETE", width * 0.5, my + 22, {
+        font: "700 18px 'Palatino Linotype', 'Book Antiqua', Palatino, Georgia, serif",
+        color: COLORS.goldLight,
+        align: "center",
+      });
+
+      // 1 to 3 Star rating
+      const starY = my + 56;
+      for (let i = 0; i < 3; i++) {
+        const sx = width * 0.5 + (i - 1) * 34;
+        const earned = i < stats.stars;
+        DrawHelpers.drawText(ctx, "★", sx, starY, {
+          font: "700 24px system-ui",
+          color: earned ? COLORS.goldLight : "rgba(127, 151, 184, 0.25)",
+          align: "center",
+          baseline: "middle",
+        });
+      }
+
+      // Statistics rows
+      const rows = [
+        ["FINAL SCORE", `${stats.score}`, COLORS.goldLight],
+        ["VOYAGE TIME", MathUtils.formatTime(stats.time), COLORS.textPrimary],
+        ["AVG STABILITY", `${stats.avgStability} / 100`, COLORS.seafoam],
+        ["MAX COMBO", `x${stats.maxCombo}`, COLORS.seafoam],
+        ["MISTAKES", `${stats.mistakes}`, stats.mistakes === 0 ? COLORS.seafoam : "#ff7878"],
+        ["ROUTE BONUS", `+${stats.completionBonus}`, COLORS.target],
+      ];
+
+      const rowFont = "600 11.5px ui-monospace, SFMono-Regular, Menlo, monospace";
+      rows.forEach(([label, value, valColor], idx) => {
+        const ry = my + 86 + idx * 23;
+        DrawHelpers.drawText(ctx, label, mx + 28, ry, {
+          font: rowFont,
+          color: COLORS.textMuted,
+        });
+        DrawHelpers.drawText(ctx, value, mx + mw - 28, ry, {
+          font: "700 12px ui-monospace, SFMono-Regular, Menlo, monospace",
+          color: valColor,
+          align: "right",
+        });
+      });
+
+      // Replay prompt
+      DrawHelpers.drawRoundedRect(ctx, width * 0.5 - 92, my + mh - 36, 184, 24, 5, {
+        fillStyle: "rgba(79, 209, 197, 0.14)",
+        strokeStyle: COLORS.seafoam,
+        lineWidth: 1.1,
+      });
+      DrawHelpers.drawText(ctx, "PRESS [R] TO REPLAY", width * 0.5, my + mh - 23.5, {
+        font: "700 10.5px ui-monospace, SFMono-Regular, Menlo, monospace",
+        color: COLORS.seafoam,
+        align: "center",
+        baseline: "middle",
+      });
     }
 
     _renderNauticalTitle(ctx, width) {
