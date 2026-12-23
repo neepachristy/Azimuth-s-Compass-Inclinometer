@@ -29,6 +29,10 @@
       rockFoam: "rgba(196, 226, 245, 0.20)",
       buoyRed: "#e85a5a",
       buoyGreen: "#38e8b0",
+      routeSurface: "rgba(24, 72, 88, 0.50)",
+      routeGold: "rgba(212, 168, 83, 0.90)",
+      routeCyan: "rgba(79, 209, 197, 0.90)",
+      routeCenterline: "rgba(230, 240, 250, 0.28)",
       compassRing: "#1f3b64",
       compassFill: "rgba(7, 18, 36, 0.88)",
       tickMinor: "rgba(160, 190, 224, 0.40)",
@@ -275,7 +279,177 @@
       { x: 212, y: 422, kind: "port", label: "P-3", phase: 2.3 },
       { x: 588, y: 404, kind: "stbd", label: "S-4", phase: 3.1 },
     ],
+    routeHalfWidth: 18,
+    routeWaypoints: [
+      [118, 548],
+      [238, 514],
+      [196, 376],
+      [252, 246],
+      [212, 126],
+      [398, 92],
+      [576, 128],
+      [548, 252],
+      [602, 368],
+      [556, 496],
+      [682, 542],
+    ],
   });
+
+  /**
+   * Builds a smooth Catmull-Rom sailing route with centerline samples,
+   * unit tangents, unit normals, and cumulative arc lengths.
+   */
+  class CatmullRomRoute {
+    constructor(waypoints, halfWidth = 18, samplesPerSegment = 28) {
+      this.waypoints = waypoints.map(([x, y]) => ({ x, y }));
+      this.halfWidth = halfWidth;
+      this.samplesPerSegment = samplesPerSegment;
+      this.samples = [];
+      this.leftBoundary = [];
+      this.rightBoundary = [];
+      this.totalLength = 0;
+
+      this._build();
+    }
+
+    _catmullRomPointAndTangent(p0, p1, p2, p3, t) {
+      const t2 = t * t;
+      const t3 = t2 * t;
+
+      const x =
+        0.5 *
+        (2 * p1.x +
+          (-p0.x + p2.x) * t +
+          (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * t2 +
+          (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * t3);
+
+      const y =
+        0.5 *
+        (2 * p1.y +
+          (-p0.y + p2.y) * t +
+          (2 * p0.y - 5 * p1.y + 4 * p2.y - p3.y) * t2 +
+          (-p0.y + 3 * p1.y - 3 * p2.y + p3.y) * t3);
+
+      const dx =
+        0.5 *
+        ((-p0.x + p2.x) +
+          2 * (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * t +
+          3 * (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * t2);
+
+      const dy =
+        0.5 *
+        ((-p0.y + p2.y) +
+          2 * (2 * p0.y - 5 * p1.y + 4 * p2.y - p3.y) * t +
+          3 * (-p0.y + 3 * p1.y - 3 * p2.y + p3.y) * t2);
+
+      const len = Math.hypot(dx, dy) || 1;
+      const tx = dx / len;
+      const ty = dy / len;
+      const nx = -ty;
+      const ny = tx;
+
+      return { x, y, tx, ty, nx, ny };
+    }
+
+    _build() {
+      const pts = this.waypoints;
+      const n = pts.length;
+      if (n < 2) return;
+
+      // Extrapolate phantom endpoints for smooth entry and exit tangents
+      const phantomStart = {
+        x: 2 * pts[0].x - pts[1].x,
+        y: 2 * pts[0].y - pts[1].y,
+      };
+      const phantomEnd = {
+        x: 2 * pts[n - 1].x - pts[n - 2].x,
+        y: 2 * pts[n - 1].y - pts[n - 2].y,
+      };
+
+      const extended = [phantomStart, ...pts, phantomEnd];
+      let arcLength = 0;
+      let prev = null;
+
+      for (let seg = 0; seg < n - 1; seg++) {
+        const p0 = extended[seg];
+        const p1 = extended[seg + 1];
+        const p2 = extended[seg + 2];
+        const p3 = extended[seg + 3];
+
+        const startStep = seg === 0 ? 0 : 1;
+        for (let step = startStep; step <= this.samplesPerSegment; step++) {
+          const t = step / this.samplesPerSegment;
+          const pt = this._catmullRomPointAndTangent(p0, p1, p2, p3, t);
+
+          if (prev) {
+            arcLength += Math.hypot(pt.x - prev.x, pt.y - prev.y);
+          }
+
+          const sample = {
+            x: pt.x,
+            y: pt.y,
+            tx: pt.tx,
+            ty: pt.ty,
+            nx: pt.nx,
+            ny: pt.ny,
+            arcLength,
+          };
+
+          this.samples.push(sample);
+          this.leftBoundary.push([
+            pt.x + pt.nx * this.halfWidth,
+            pt.y + pt.ny * this.halfWidth,
+          ]);
+          this.rightBoundary.push([
+            pt.x - pt.nx * this.halfWidth,
+            pt.y - pt.ny * this.halfWidth,
+          ]);
+
+          prev = sample;
+        }
+      }
+
+      this.totalLength = arcLength;
+    }
+
+    sampleAtDistance(distance) {
+      const count = this.samples.length;
+      if (count === 0) return null;
+      const clamped = MathUtils.clamp(distance, 0, this.totalLength);
+
+      let lo = 0;
+      let hi = count - 1;
+      while (lo < hi - 1) {
+        const mid = (lo + hi) >> 1;
+        if (this.samples[mid].arcLength <= clamped) {
+          lo = mid;
+        } else {
+          hi = mid;
+        }
+      }
+
+      const a = this.samples[lo];
+      const b = this.samples[hi];
+      const span = b.arcLength - a.arcLength;
+      const u = span > 1e-6 ? (clamped - a.arcLength) / span : 0;
+
+      const tx = a.tx + (b.tx - a.tx) * u;
+      const ty = a.ty + (b.ty - a.ty) * u;
+      const tLen = Math.hypot(tx, ty) || 1;
+      const utx = tx / tLen;
+      const uty = ty / tLen;
+
+      return {
+        x: a.x + (b.x - a.x) * u,
+        y: a.y + (b.y - a.y) * u,
+        tx: utx,
+        ty: uty,
+        nx: -uty,
+        ny: utx,
+        arcLength: clamped,
+      };
+    }
+  }
 
   /**
    * Utility helpers for angles and interpolation.
@@ -502,6 +676,10 @@
    */
   class NauticalState {
     constructor() {
+      this.route = new CatmullRomRoute(
+        CHART_DATA.routeWaypoints,
+        CHART_DATA.routeHalfWidth
+      );
       this.reset();
     }
 
@@ -787,6 +965,7 @@
       this._renderChartGrid(ctx, w, h);
       this._renderWaveSwells(ctx, w, state.elapsed);
       this._renderShallowReefs(ctx);
+      this._renderSailingRoute(ctx, state.route);
       this._renderIslands(ctx);
       this._renderRocks(ctx);
       this._renderBuoys(ctx, state.elapsed);
@@ -878,6 +1057,71 @@
           dash: [4, 4],
         });
       }
+    }
+
+    _renderSailingRoute(ctx, route) {
+      if (!route || route.samples.length < 2) return;
+      const { COLORS } = CONFIG;
+      const { samples, leftBoundary, rightBoundary } = route;
+
+      ctx.save();
+      ctx.lineJoin = "round";
+      ctx.lineCap = "round";
+
+      // Slate-teal path surface formed from left & right normal-offset boundaries
+      ctx.beginPath();
+      ctx.moveTo(leftBoundary[0][0], leftBoundary[0][1]);
+      for (let i = 1; i < leftBoundary.length; i++) {
+        ctx.lineTo(leftBoundary[i][0], leftBoundary[i][1]);
+      }
+      for (let i = rightBoundary.length - 1; i >= 0; i--) {
+        ctx.lineTo(rightBoundary[i][0], rightBoundary[i][1]);
+      }
+      ctx.closePath();
+      ctx.fillStyle = COLORS.routeSurface;
+      ctx.fill();
+
+      // Continuous gold route boundary (left bank)
+      ctx.save();
+      ctx.shadowColor = "rgba(212, 168, 83, 0.35)";
+      ctx.shadowBlur = 6;
+      ctx.beginPath();
+      ctx.moveTo(leftBoundary[0][0], leftBoundary[0][1]);
+      for (let i = 1; i < leftBoundary.length; i++) {
+        ctx.lineTo(leftBoundary[i][0], leftBoundary[i][1]);
+      }
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = COLORS.routeGold;
+      ctx.stroke();
+      ctx.restore();
+
+      // Continuous cyan route boundary (right bank)
+      ctx.save();
+      ctx.shadowColor = "rgba(79, 209, 197, 0.35)";
+      ctx.shadowBlur = 6;
+      ctx.beginPath();
+      ctx.moveTo(rightBoundary[0][0], rightBoundary[0][1]);
+      for (let i = 1; i < rightBoundary.length; i++) {
+        ctx.lineTo(rightBoundary[i][0], rightBoundary[i][1]);
+      }
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = COLORS.routeCyan;
+      ctx.stroke();
+      ctx.restore();
+
+      // Dashed route centerline
+      ctx.beginPath();
+      ctx.moveTo(samples[0].x, samples[0].y);
+      for (let i = 1; i < samples.length; i++) {
+        ctx.lineTo(samples[i].x, samples[i].y);
+      }
+      ctx.setLineDash([6, 8]);
+      ctx.lineWidth = 1.25;
+      ctx.strokeStyle = COLORS.routeCenterline;
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.restore();
     }
 
     _renderIslands(ctx) {
