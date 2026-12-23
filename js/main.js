@@ -69,7 +69,7 @@
         mode: "HIGH",
         label: "HIGH",
         deceleration: 320,
-        cruiseSpeed: 42,
+        cruiseSpeed: 76,
         heelDamping: 7.2,
         plumbDamping: 5.6,
         headingDamping: 3.6,
@@ -79,13 +79,36 @@
         mode: "ZERO",
         label: "ZERO",
         deceleration: 18,
-        cruiseSpeed: 54,
+        cruiseSpeed: 98,
         heelDamping: 0.65,
         plumbDamping: 0.50,
         headingDamping: 0.60,
         color: "#4fd1c5",
       },
     },
+    LEVELS: [
+      {
+        id: "harbor",
+        name: "HARBOR CHANNEL",
+        subtitle: "Calm coastal passage",
+        seaState: 1.0,
+        speedMult: 1.0,
+      },
+      {
+        id: "squall",
+        name: "NORTHERN SQUALL",
+        subtitle: "Swelling crosswinds",
+        seaState: 1.4,
+        speedMult: 1.1,
+      },
+      {
+        id: "tempest",
+        name: "TEMPEST STRAIT",
+        subtitle: "Heavy gale & sharp heel",
+        seaState: 1.85,
+        speedMult: 1.2,
+      },
+    ],
     FRICTION_ZONES: [
       { start: 0.0, end: 0.22, mode: "HIGH" },
       { start: 0.22, end: 0.52, mode: "ZERO" },
@@ -501,11 +524,11 @@
   class CargoVessel {
     constructor(route, options = {}) {
       this.route = route;
-      this.cruiseSpeed = options.cruiseSpeed ?? 44;
-      this.maxSpeed = options.maxSpeed ?? 56;
-      this.acceleration = options.acceleration ?? 22;
-      this.deceleration = options.deceleration ?? 32;
-      this.turnResponsiveness = options.turnResponsiveness ?? 5.5;
+      this.cruiseSpeed = options.cruiseSpeed ?? 76;
+      this.maxSpeed = options.maxSpeed ?? 118;
+      this.acceleration = options.acceleration ?? 95;
+      this.deceleration = options.deceleration ?? 320;
+      this.turnResponsiveness = options.turnResponsiveness ?? 6.5;
       this.reset();
     }
 
@@ -551,12 +574,12 @@
       this.enginePaused = !this.enginePaused;
     }
 
-    update(dt, frictionSpec = CONFIG.FRICTION.HIGH, throttleInput = 0) {
+    update(dt, frictionSpec = CONFIG.FRICTION.HIGH, throttleInput = 0, speedMult = 1.0) {
       const total = this.route.totalLength;
       if (total <= 0) return;
 
       this.deceleration = frictionSpec.deceleration;
-      const activeCruise = frictionSpec.cruiseSpeed ?? this.cruiseSpeed;
+      const activeCruise = (frictionSpec.cruiseSpeed ?? this.cruiseSpeed) * speedMult;
       const remainingToFinish = Math.max(0, total - this.distance);
       const remainingToStart = Math.max(0, this.distance);
 
@@ -566,7 +589,7 @@
         if (throttleInput > 0 && !this.atFinish) {
           desiredSpeed = activeCruise;
         } else if (throttleInput < 0 && !this.atStart) {
-          desiredSpeed = -activeCruise * 0.7;
+          desiredSpeed = -activeCruise * 0.85;
         }
       }
 
@@ -591,12 +614,12 @@
 
       this.targetSpeed = MathUtils.clamp(desiredSpeed, -this.maxSpeed, this.maxSpeed);
 
-      // Smooth acceleration toward targetSpeed and friction-driven deceleration when keys are released
+      // Fast forward/reverse acceleration (W/S) and friction-driven deceleration on release
       if (this.speed < this.targetSpeed) {
-        const rate = this.speed < 0 ? this.deceleration : this.acceleration;
+        const rate = throttleInput > 0 ? this.acceleration : this.deceleration;
         this.speed = Math.min(this.targetSpeed, this.speed + rate * dt);
       } else if (this.speed > this.targetSpeed) {
-        const rate = this.speed > 0 ? this.deceleration : this.acceleration;
+        const rate = throttleInput < 0 ? this.acceleration : this.deceleration;
         this.speed = Math.max(this.targetSpeed, this.speed - rate * dt);
       }
 
@@ -818,6 +841,7 @@
       this.viewport = viewport;
       this.keys = new Set();
       this.justPressed = new Set();
+      this.pendingClick = null;
       this.pointer = {
         active: false,
         target: null,
@@ -899,6 +923,7 @@
         updatePointerPos(e.clientX, e.clientY);
         this.pointer.active = true;
         this.pointer.target = detectDragTarget(this.pointer.x, this.pointer.y);
+        this.pendingClick = { x: this.pointer.x, y: this.pointer.y };
         if (typeof this.canvas.setPointerCapture === "function") {
           try {
             this.canvas.setPointerCapture(e.pointerId);
@@ -933,6 +958,12 @@
       }
       return false;
     }
+
+    consumeClick() {
+      const click = this.pendingClick;
+      this.pendingClick = null;
+      return click;
+    }
   }
 
   /**
@@ -946,7 +977,23 @@
       );
       this.vessel = new CargoVessel(this.route);
       this._spaceWasDown = false;
+      this.screen = "SAILING"; // SAILING | MAP
+      this.currentLevelIndex = 0;
+      this.levelRecords = CONFIG.LEVELS.map(() => ({
+        bestScore: 0,
+        bestStars: 0,
+      }));
       this.reset();
+    }
+
+    selectLevel(index) {
+      this.currentLevelIndex = MathUtils.clamp(index, 0, CONFIG.LEVELS.length - 1);
+      this.screen = "SAILING";
+      this.reset();
+    }
+
+    openMap() {
+      this.screen = "MAP";
     }
 
     reset() {
@@ -994,7 +1041,9 @@
         bobY: 1,
       };
       this.inclineStatus = this.computeInclineStatus(0);
-      this.seaState = 1.0;
+      const level = CONFIG.LEVELS[this.currentLevelIndex] || CONFIG.LEVELS[0];
+      this.seaState = level.seaState;
+      this.speedMult = level.speedMult;
       this.motes = this._createMotes(CONFIG.MOTE_COUNT);
     }
 
@@ -1100,7 +1149,72 @@
       this.elapsed += dt;
       this._updateMotes(dt);
 
-      // Reset with R
+      const click = input.consumeClick();
+
+      // Level Selection (MAP) screen interaction
+      if (this.screen === "MAP") {
+        if (input.consumePress("Digit1")) this.selectLevel(0);
+        if (input.consumePress("Digit2")) this.selectLevel(1);
+        if (input.consumePress("Digit3")) this.selectLevel(2);
+        if (input.consumePress("Enter") || input.consumePress("Space")) {
+          this.selectLevel(this.currentLevelIndex);
+        }
+        if (click) {
+          const cardW = 190;
+          const cardH = 166;
+          const gap = 22;
+          const totalW = CONFIG.LEVELS.length * cardW + (CONFIG.LEVELS.length - 1) * gap;
+          const startX = (CONFIG.LOGICAL_WIDTH - totalW) * 0.5;
+          const cardY = 218;
+          for (let i = 0; i < CONFIG.LEVELS.length; i++) {
+            const cx = startX + i * (cardW + gap);
+            if (
+              click.x >= cx &&
+              click.x <= cx + cardW &&
+              click.y >= cardY &&
+              click.y <= cardY + cardH
+            ) {
+              this.selectLevel(i);
+              return;
+            }
+          }
+        }
+        return;
+      }
+
+      // Voyage Complete modal buttons: BACK TO MAP & REPLAY [R]
+      if (this.routeCompleted && click) {
+        const mw = 356;
+        const mh = 276;
+        const mx = (CONFIG.LOGICAL_WIDTH - mw) * 0.5;
+        const my = (CONFIG.LOGICAL_HEIGHT - mh) * 0.5 - 10;
+        const btnY = my + mh - 40;
+        const btnH = 26;
+        const mapBtnX = mx + 24;
+        const replayBtnX = mx + mw - 166;
+        const btnW = 142;
+
+        if (
+          click.x >= mapBtnX &&
+          click.x <= mapBtnX + btnW &&
+          click.y >= btnY &&
+          click.y <= btnY + btnH
+        ) {
+          this.openMap();
+          return;
+        }
+        if (
+          click.x >= replayBtnX &&
+          click.x <= replayBtnX + btnW &&
+          click.y >= btnY &&
+          click.y <= btnY + btnH
+        ) {
+          this.reset();
+          return;
+        }
+      }
+
+      // Reset / Replay with R
       if (input.isDown("KeyR")) {
         this.reset();
         return;
@@ -1182,7 +1296,7 @@
       if (this.vesselStatus === "CAPSIZED") {
         this.vessel.speed = 0;
       } else {
-        this.vessel.update(dt, this.activeFriction, throttleInput);
+        this.vessel.update(dt, this.activeFriction, throttleInput, this.speedMult);
       }
       this.activeFriction = this.getActiveFriction();
       const courseBearingDeg = this.vessel.headingDeg;
@@ -1322,6 +1436,12 @@
           completionBonus: this.completionBonus,
           stars,
         };
+
+        const rec = this.levelRecords[this.currentLevelIndex];
+        if (rec) {
+          rec.bestScore = Math.max(rec.bestScore, this.score);
+          rec.bestStars = Math.max(rec.bestStars, stars);
+        }
       }
     }
 
@@ -3111,7 +3231,9 @@
         }
       );
 
-      if (state.routeCompleted && state.finalStats) {
+      if (state.screen === "MAP") {
+        this._renderLevelSelectOverlay(ctx, state, w, h);
+      } else if (state.routeCompleted && state.finalStats) {
         this._renderCompletionModal(ctx, state.finalStats, w, h);
       }
 
@@ -3132,10 +3254,10 @@
 
     _renderCompletionModal(ctx, stats, width, height) {
       const { COLORS } = CONFIG;
-      const mw = 340;
-      const mh = 266;
+      const mw = 356;
+      const mh = 276;
       const mx = (width - mw) * 0.5;
-      const my = (height - mh) * 0.5 - 12;
+      const my = (height - mh) * 0.5 - 10;
 
       ctx.save();
       // Dim backdrop
@@ -3196,18 +3318,140 @@
         });
       });
 
-      // Replay prompt
-      DrawHelpers.drawRoundedRect(ctx, width * 0.5 - 92, my + mh - 36, 184, 24, 5, {
+      // Action buttons: BACK TO MAP & REPLAY [R]
+      const btnY = my + mh - 40;
+      const btnH = 26;
+      const btnW = 142;
+      const mapBtnX = mx + 24;
+      const replayBtnX = mx + mw - 166;
+
+      DrawHelpers.drawRoundedRect(ctx, mapBtnX, btnY, btnW, btnH, 5, {
+        fillStyle: "rgba(212, 168, 83, 0.14)",
+        strokeStyle: COLORS.goldMid,
+        lineWidth: 1.2,
+      });
+      DrawHelpers.drawText(ctx, "BACK TO MAP", mapBtnX + btnW * 0.5, btnY + btnH * 0.5 + 0.5, {
+        font: "700 10.5px ui-monospace, SFMono-Regular, Menlo, monospace",
+        color: COLORS.goldLight,
+        align: "center",
+        baseline: "middle",
+      });
+
+      DrawHelpers.drawRoundedRect(ctx, replayBtnX, btnY, btnW, btnH, 5, {
         fillStyle: "rgba(79, 209, 197, 0.14)",
         strokeStyle: COLORS.seafoam,
-        lineWidth: 1.1,
+        lineWidth: 1.2,
       });
-      DrawHelpers.drawText(ctx, "PRESS [R] TO REPLAY", width * 0.5, my + mh - 23.5, {
+      DrawHelpers.drawText(ctx, "REPLAY [R]", replayBtnX + btnW * 0.5, btnY + btnH * 0.5 + 0.5, {
         font: "700 10.5px ui-monospace, SFMono-Regular, Menlo, monospace",
         color: COLORS.seafoam,
         align: "center",
         baseline: "middle",
       });
+    }
+
+    _renderLevelSelectOverlay(ctx, state, width, height) {
+      const { COLORS } = CONFIG;
+
+      ctx.save();
+      ctx.fillStyle = "rgba(4, 10, 20, 0.80)";
+      ctx.fillRect(0, 0, width, height);
+
+      DrawHelpers.drawText(ctx, "SELECT SEA CHART", width * 0.5, 146, {
+        font: "700 20px 'Palatino Linotype', 'Book Antiqua', Palatino, Georgia, serif",
+        color: COLORS.goldLight,
+        align: "center",
+      });
+      DrawHelpers.drawText(
+        ctx,
+        "Choose a route difficulty to embark",
+        width * 0.5,
+        176,
+        {
+          font: "500 12px system-ui",
+          color: COLORS.textMuted,
+          align: "center",
+        }
+      );
+
+      const cardW = 190;
+      const cardH = 166;
+      const gap = 22;
+      const totalW = CONFIG.LEVELS.length * cardW + (CONFIG.LEVELS.length - 1) * gap;
+      const startX = (width - totalW) * 0.5;
+      const cardY = 218;
+
+      CONFIG.LEVELS.forEach((lvl, idx) => {
+        const cx = startX + idx * (cardW + gap);
+        const isCurrent = idx === state.currentLevelIndex;
+        const rec = state.levelRecords[idx] || { bestScore: 0, bestStars: 0 };
+
+        DrawHelpers.drawRoundedRect(ctx, cx, cardY, cardW, cardH, 10, {
+          fillStyle: isCurrent
+            ? "rgba(13, 31, 58, 0.96)"
+            : "rgba(7, 18, 36, 0.92)",
+          strokeStyle: isCurrent ? COLORS.goldLight : COLORS.compassRing,
+          lineWidth: isCurrent ? 2 : 1.2,
+        });
+
+        DrawHelpers.drawText(ctx, `CHART ${idx + 1}`, cx + cardW * 0.5, cardY + 20, {
+          font: "700 10px ui-monospace, SFMono-Regular, Menlo, monospace",
+          color: COLORS.seafoam,
+          align: "center",
+        });
+
+        DrawHelpers.drawText(ctx, lvl.name, cx + cardW * 0.5, cardY + 42, {
+          font: "700 13px 'Palatino Linotype', 'Book Antiqua', Palatino, Georgia, serif",
+          color: COLORS.goldLight,
+          align: "center",
+        });
+
+        DrawHelpers.drawText(ctx, lvl.subtitle, cx + cardW * 0.5, cardY + 64, {
+          font: "500 10.5px system-ui",
+          color: COLORS.textMuted,
+          align: "center",
+        });
+
+        // Earned stars
+        for (let s = 0; s < 3; s++) {
+          const sx = cx + cardW * 0.5 + (s - 1) * 22;
+          DrawHelpers.drawText(ctx, "★", sx, cardY + 96, {
+            font: "700 18px system-ui",
+            color:
+              s < rec.bestStars
+                ? COLORS.goldLight
+                : "rgba(127, 151, 184, 0.24)",
+            align: "center",
+            baseline: "middle",
+          });
+        }
+
+        DrawHelpers.drawText(
+          ctx,
+          rec.bestScore > 0 ? `BEST ${rec.bestScore}` : "NOT SAILED",
+          cx + cardW * 0.5,
+          cardY + 122,
+          {
+            font: "600 10px ui-monospace, SFMono-Regular, Menlo, monospace",
+            color: rec.bestScore > 0 ? COLORS.textPrimary : COLORS.textMuted,
+            align: "center",
+          }
+        );
+
+        DrawHelpers.drawRoundedRect(ctx, cx + 32, cardY + 136, cardW - 64, 20, 4, {
+          fillStyle: "rgba(79, 209, 197, 0.14)",
+          strokeStyle: COLORS.seafoam,
+          lineWidth: 1,
+        });
+        DrawHelpers.drawText(ctx, `SAIL [${idx + 1}]`, cx + cardW * 0.5, cardY + 146.5, {
+          font: "700 9.5px ui-monospace, SFMono-Regular, Menlo, monospace",
+          color: COLORS.seafoam,
+          align: "center",
+          baseline: "middle",
+        });
+      });
+
+      ctx.restore();
     }
 
     _renderNauticalTitle(ctx, width) {
