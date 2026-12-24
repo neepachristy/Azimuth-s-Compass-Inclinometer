@@ -759,7 +759,8 @@
 
     resize() {
       const rawDpr = window.devicePixelRatio || 1;
-      this.dpr = MathUtils.clamp(rawDpr, 1, 3);
+      // Cap DPR at 2 for crisp HiDPI rendering with optimal mobile/desktop fill-rate
+      this.dpr = MathUtils.clamp(rawDpr, 1, 2);
 
       // Compute available inner space inside the full-window container
       let availW = window.innerWidth;
@@ -963,6 +964,15 @@
       const click = this.pendingClick;
       this.pendingClick = null;
       return click;
+    }
+
+    setVirtualKey(code, isPressed) {
+      if (isPressed) {
+        if (!this.keys.has(code)) this.justPressed.add(code);
+        this.keys.add(code);
+      } else {
+        this.keys.delete(code);
+      }
     }
   }
 
@@ -2427,6 +2437,33 @@
       if (!this.ctx) {
         throw new Error("Could not acquire 2D rendering context.");
       }
+      this._staticBgCanvas = null;
+      this._cachedScaleKey = "";
+    }
+
+    _ensureStaticBackdrop() {
+      const scaleKey = `${this.canvas.width}x${this.canvas.height}`;
+      if (this._staticBgCanvas && this._cachedScaleKey === scaleKey) {
+        return;
+      }
+
+      if (!this._staticBgCanvas) {
+        this._staticBgCanvas = document.createElement("canvas");
+      }
+      this._staticBgCanvas.width = this.canvas.width;
+      this._staticBgCanvas.height = this.canvas.height;
+
+      const bgCtx = this._staticBgCanvas.getContext("2d", { alpha: false });
+      if (!bgCtx) return;
+
+      bgCtx.setTransform(this.viewport.scaleX, 0, 0, this.viewport.scaleY, 0, 0);
+      const { LOGICAL_WIDTH: w, LOGICAL_HEIGHT: h } = CONFIG;
+      this._renderDeepWater(bgCtx, w, h);
+      this._renderBathymetricContours(bgCtx);
+      this._renderChartGrid(bgCtx, w, h);
+      this._renderShallowReefs(bgCtx);
+
+      this._cachedScaleKey = scaleKey;
     }
 
     render(state) {
@@ -2443,8 +2480,6 @@
     }
 
     _beginFrame(ctx) {
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
       ctx.setTransform(this.viewport.scaleX, 0, 0, this.viewport.scaleY, 0, 0);
     }
 
@@ -2457,12 +2492,18 @@
       ctx.rect(0, 0, w, h);
       ctx.clip();
 
-      this._renderDeepWater(ctx, w, h);
-      this._renderBathymetricContours(ctx);
-      this._renderChartGrid(ctx, w, h);
+      this._ensureStaticBackdrop();
+      if (this._staticBgCanvas) {
+        ctx.drawImage(this._staticBgCanvas, 0, 0, w, h);
+      } else {
+        this._renderDeepWater(ctx, w, h);
+        this._renderBathymetricContours(ctx);
+        this._renderChartGrid(ctx, w, h);
+        this._renderShallowReefs(ctx);
+      }
+
       this._renderCurrents(ctx, state, w, h);
       this._renderWaveSwells(ctx, w, state.elapsed);
-      this._renderShallowReefs(ctx);
       this._renderSailingRoute(ctx, state.route, state.elapsed, state.level, state);
       this._renderIslands(ctx);
       this._renderRocks(ctx);
@@ -4785,10 +4826,17 @@
         if (!this.running) return;
 
         const rawDt = (now - this.lastTime) / 1000;
-        const dt = MathUtils.clamp(rawDt, 0, CONFIG.MAX_DT);
+        const clampedDt = MathUtils.clamp(rawDt, 0, CONFIG.MAX_DT);
         this.lastTime = now;
 
-        this.onUpdate(dt);
+        // Fixed-cap sub-stepping keeps spring-damper and collision physics stable at any refresh rate
+        const maxSubStep = 1 / 60;
+        let remaining = clampedDt;
+        while (remaining > 1e-5) {
+          const step = Math.min(remaining, maxSubStep);
+          this.onUpdate(step);
+          remaining -= step;
+        }
         this.onRender();
 
         if (this.running) {
@@ -4882,6 +4930,33 @@
         audio.setSfxVolume(Number(e.target.value) / 100);
       });
     }
+
+    // Bind responsive mobile touch controls
+    const touchBtns = document.querySelectorAll("#touch-controls .touch-btn");
+    touchBtns.forEach((btn) => {
+      const holdKey = btn.getAttribute("data-key");
+      const pressKey = btn.getAttribute("data-press");
+
+      const onDown = (e) => {
+        e.preventDefault();
+        if (window.nauticalAudio) window.nauticalAudio.unlock();
+        btn.classList.add("pressed");
+        if (holdKey) input.setVirtualKey(holdKey, true);
+        if (pressKey) input.setVirtualKey(pressKey, true);
+      };
+
+      const onUp = (e) => {
+        e.preventDefault();
+        btn.classList.remove("pressed");
+        if (holdKey) input.setVirtualKey(holdKey, false);
+        if (pressKey) input.setVirtualKey(pressKey, false);
+      };
+
+      btn.addEventListener("pointerdown", onDown);
+      btn.addEventListener("pointerup", onUp);
+      btn.addEventListener("pointercancel", onUp);
+      btn.addEventListener("pointerleave", onUp);
+    });
 
     activeLoop = new AnimationLoop({
       onUpdate: (dt) => state.update(dt, input),

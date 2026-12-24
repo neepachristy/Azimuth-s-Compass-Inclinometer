@@ -20,6 +20,14 @@
       >
         Your browser does not support the HTML5 Canvas element.
       </canvas>
+      <div id="touch-controls" aria-label="Touch Controls">
+        <button type="button" id="touch-sail" class="touch-btn" data-key="KeyW" aria-label="Sail Forward">SAIL</button>
+        <button type="button" id="touch-rev" class="touch-btn" data-key="KeyS" aria-label="Reverse">REV</button>
+        <button type="button" id="touch-q" class="touch-btn" data-press="KeyQ" aria-label="Port Branch">Q</button>
+        <button type="button" id="touch-c" class="touch-btn" data-press="KeyC" aria-label="Center">C</button>
+        <button type="button" id="touch-e" class="touch-btn" data-press="KeyE" aria-label="Starboard Branch">E</button>
+        <button type="button" id="touch-f" class="touch-btn" data-press="KeyF" aria-label="Toggle Friction">F</button>
+      </div>
       <div id="audio-bar" aria-label="Audio Controls">
         <button type="button" id="btn-music" class="audio-btn active">MUS</button>
         <input type="range" id="vol-music" min="0" max="100" value="45" aria-label="Music volume" />
