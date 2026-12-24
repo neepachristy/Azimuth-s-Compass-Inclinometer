@@ -20,6 +20,18 @@
       >
         Your browser does not support the HTML5 Canvas element.
       </canvas>
+    </div>
+    <footer id="bottom-dock" aria-label="Game Controls and Audio Settings">
+      <div id="shortcut-bar" aria-label="Keyboard Shortcuts">
+        <span><b>W/S</b> Sail</span>
+        <span><b>↑/D ↓/A</b> Angle</span>
+        <span><b>Q/C/E</b> Branch/Center</span>
+        <span><b>←/→</b> Compass</span>
+        <span><b>F</b> Friction</span>
+        <span><b>M</b> Map</span>
+        <span><b>H</b> Guide</span>
+        <span><b>R</b> Replay</span>
+      </div>
       <div id="touch-controls" aria-label="Touch Controls">
         <button type="button" id="touch-sail" class="touch-btn" data-key="KeyW" aria-label="Sail Forward">SAIL</button>
         <button type="button" id="touch-rev" class="touch-btn" data-key="KeyS" aria-label="Reverse">REV</button>
@@ -35,7 +47,7 @@
         <input type="range" id="vol-sfx" min="0" max="100" value="65" aria-label="SFX volume" />
         <button type="button" id="btn-mute" class="audio-btn">MUTE</button>
       </div>
-    </div>
+    </footer>
   </main>
 </body>
 </html>

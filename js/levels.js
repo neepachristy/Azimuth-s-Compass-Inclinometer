@@ -9,6 +9,7 @@
     {
       id: "calm-harbor",
       chartCode: "CHART 01",
+      icon: "⚓",
       name: "Calm Harbor",
       subtitle: "Wide channel & gentle harbor swell",
       difficulty: {
@@ -69,6 +70,7 @@
     {
       id: "divided-currents",
       chartCode: "CHART 02",
+      icon: "🌊",
       name: "Divided Currents",
       subtitle: "Split tide lanes & alternating drift",
       difficulty: {
@@ -135,6 +137,7 @@
     {
       id: "narrow-passages",
       chartCode: "CHART 03",
+      icon: "🪨",
       name: "Narrow Passages",
       subtitle: "Tight reef corridor & sharp switchbacks",
       difficulty: {
@@ -202,6 +205,7 @@
     {
       id: "forked-tides",
       chartCode: "CHART 04",
+      icon: "🔱",
       name: "Forked Tides",
       subtitle: "Cross-current eddies & long zero-friction runs",
       difficulty: {
@@ -290,6 +294,7 @@
     {
       id: "tempest-crown",
       chartCode: "CHART 05",
+      icon: "⚡",
       name: "Chart 05: Tempest Crown",
       subtitle: "Gale-force swells & razor-thin stability margins",
       difficulty: {
